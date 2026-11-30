@@ -11,8 +11,10 @@
 - `notes.py` — opt-in notes for either role, with a `note` tool to save facts between turns.
 - `goal.py` — the run goal and any saved notes, unless a separate `notes` block renders them.
 - `history.py` — older executor steps and progress warnings.
-- `last_step.py` — the previous executor step, including its screen transition and optional before-screenshot.
-- `subgoals.py` — the latest planner subgoal result and older subgoal history.
+- `last_step.py` — the previous executor step and a text summary of its screen transition. It does not store or render screenshots.
+- `last_subgoal.py` — the latest planner subgoal result and failure evidence.
+- `subgoals.py` — older planner subgoal history.
+- `unavailable.py` — marker for a block not supported on the current platform.
 
 **Examples:** `await read_memory(memory, ctx)` renders the configured blocks from the latest workflow state.
 

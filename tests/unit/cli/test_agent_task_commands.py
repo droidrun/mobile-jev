@@ -4,91 +4,39 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from mobilerun.clients.cloud import tasks
+from mobilerun.clients.cloud import client as connection
 from mobilerun.models.billing import Billing
-from mobilerun_sdk.types import (
-    TaskGetStatusResponse,
-    TaskGetTrajectoryResponse,
-    TaskStopResponse,
-)
+from mobilerun_sdk.types import TaskGetTrajectoryResponse
 
 from mobilerun_agents.cli.agent.group import agent
 
 
+@pytest.mark.parametrize("command", ["status", "stop"])
+def test_base_task_commands_are_not_available_under_agent(command):
+    result = CliRunner().invoke(agent, ["task", command, "--help"])
+    assert result.exit_code == 2
+    assert f"No such command '{command}'" in result.output
+
+
 @pytest.fixture
 def cloud(monkeypatch):
-    from mobilerun_agents.cli.agent import task as module
+    sdk = SimpleNamespace(tasks=SimpleNamespace())
 
     @asynccontextmanager
-    async def client(*args, **kwargs):
-        yield object()
+    async def client(api_key, base_url, *, billing):
+        assert billing is Billing.NO_COMMERCE
+        yield sdk
 
     # cloud_client itself is a synchronous factory returning an async context manager.
-    monkeypatch.setattr(module, "cloud_client", client)
-    return module
-
-
-def test_status_json_and_billing(cloud, monkeypatch):
-    async def status(client, task_id, billing):
-        assert task_id == "abc" and billing == Billing.NO_COMMERCE
-        return TaskGetStatusResponse(
-            status="completed",
-            terminal=True,
-            steps=3,
-            message="Done",
-            output={"ok": True},
-        )
-
-    monkeypatch.setattr(tasks, "status", status)
-    result = CliRunner().invoke(agent, ["task", "status", "abc", "--json"])
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
-    assert data["status"] == "completed" and data["steps"] == 3 and data["output"] == {"ok": True}
-    assert data["terminal"] is True
-
-
-def test_stop_requires_yes_and_handles_finished(cloud, monkeypatch):
-    calls = []
-
-    async def status(client, task_id, billing):
-        return TaskGetStatusResponse(status="completed", terminal=True)
-
-    async def stop(client, task_id, billing):
-        calls.append(task_id)
-        return TaskStopResponse(cancelled=True)
-
-    monkeypatch.setattr(tasks, "status", status)
-    monkeypatch.setattr(tasks, "stop", stop)
-    runner = CliRunner()
-    denied = runner.invoke(agent, ["task", "stop", "abc"])
-    assert denied.exit_code != 0 and "--yes" in denied.output
-    result = runner.invoke(agent, ["task", "stop", "abc", "--yes"])
-    assert result.exit_code == 0 and "already" in result.output.lower()
-    assert not calls
-
-
-@pytest.mark.parametrize(
-    "cancelled,exit_code,message",
-    [(True, 0, "Stop requested"), (False, 1, "Error: Task abc was not stopped")],
-)
-def test_stop_running(cloud, monkeypatch, cancelled, exit_code, message):
-    async def status(client, task_id, billing):
-        return TaskGetStatusResponse(status="running", terminal=False)
-
-    async def stop(client, task_id, billing):
-        assert task_id == "abc" and billing == Billing.NO_COMMERCE
-        return TaskStopResponse(cancelled=cancelled)
-
-    monkeypatch.setattr(tasks, "status", status)
-    monkeypatch.setattr(tasks, "stop", stop)
-    result = CliRunner().invoke(agent, ["task", "stop", "abc", "--yes"])
-    assert result.exit_code == exit_code, result.output
-    assert message in result.output
+    monkeypatch.setattr(connection, "cloud_client", client)
+    return sdk.tasks
 
 
 def test_trajectory_json_and_download(cloud, monkeypatch, tmp_path):
-    async def trajectory(client, task_id, billing):
-        assert billing == Billing.NO_COMMERCE
+    import httpx
+
+    async def trajectory(task_id):
+        assert task_id == "abc"
         return TaskGetTrajectoryResponse.model_validate(
             {
                 "trajectory": [
@@ -100,7 +48,7 @@ def test_trajectory_json_and_download(cloud, monkeypatch, tmp_path):
             }
         )
 
-    monkeypatch.setattr(tasks, "trajectory", trajectory)
+    cloud.get_trajectory = trajectory
 
     class HTTP:
         async def __aenter__(self):
@@ -113,7 +61,7 @@ def test_trajectory_json_and_download(cloud, monkeypatch, tmp_path):
             assert url == "https://example.test/shot"
             return SimpleNamespace(content=b"image", raise_for_status=lambda: None)
 
-    monkeypatch.setattr(cloud.httpx, "AsyncClient", lambda **kwargs: HTTP())
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: HTTP())
     result = CliRunner().invoke(
         agent, ["task", "trajectory", "abc", "--out", str(tmp_path), "--json"]
     )
@@ -122,55 +70,59 @@ def test_trajectory_json_and_download(cloud, monkeypatch, tmp_path):
     assert (tmp_path / "screenshot-4.png").read_bytes() == b"image"
 
 
-def test_task_id_prompt(cloud, monkeypatch):
+def test_trajectory_prompts_for_missing_task_id(cloud, monkeypatch):
     from mobilerun.cli.base import menu
 
     monkeypatch.setattr(menu, "is_interactive", lambda: True)
     monkeypatch.setattr(menu, "text_prompt", lambda label: "prompted-id")
 
-    async def status(client, task_id, billing):
+    async def trajectory(task_id):
         assert task_id == "prompted-id"
-        return TaskGetStatusResponse(status="running", terminal=False, steps=2)
+        return TaskGetTrajectoryResponse.model_validate({"trajectory": []})
 
-    monkeypatch.setattr(tasks, "status", status)
-    result = CliRunner().invoke(agent, ["task", "status"])
-    assert result.exit_code == 0 and "running" in result.output
+    cloud.get_trajectory = trajectory
+    result = CliRunner().invoke(agent, ["task", "trajectory", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"trajectory": []}
 
 
 def test_not_logged_in(monkeypatch):
     from mobilerun.errors.cloud import CloudAuthRequired
 
-    from mobilerun_agents.cli.agent import task as module
-
     def missing(*args, **kwargs):
         raise CloudAuthRequired(code="credentials_required")
 
-    monkeypatch.setattr(module, "cloud_client", missing)
-    result = CliRunner().invoke(agent, ["task", "status", "abc"])
+    monkeypatch.setattr(connection, "cloud_client", missing)
+    result = CliRunner().invoke(agent, ["task", "trajectory", "abc"])
     assert result.exit_code != 0 and "Not logged in" in result.output
     assert "mobilerun account login" in result.output
 
 
-def test_not_found(cloud, monkeypatch):
-    from mobilerun.errors.cloud import CloudResourceNotFound
+def test_not_found(cloud):
+    import httpx
+    from mobilerun_sdk import NotFoundError
 
-    async def missing(client, task_id, billing):
-        raise CloudResourceNotFound(operation="Poll cloud task", status=404)
+    async def missing(task_id):
+        response = httpx.Response(404, request=httpx.Request("GET", "https://example.test"))
+        raise NotFoundError("private server response", response=response, body=None)
 
-    monkeypatch.setattr(tasks, "status", missing)
-    result = CliRunner().invoke(agent, ["task", "status", "abc"])
+    cloud.get_trajectory = missing
+    result = CliRunner().invoke(agent, ["task", "trajectory", "abc"])
     assert result.exit_code != 0 and "Task not found: abc" in result.output
+    assert "private server response" not in result.output
 
 
 def test_trajectory_without_out_does_not_download(cloud, monkeypatch):
-    async def trajectory(client, task_id, billing):
+    import httpx
+
+    async def trajectory(task_id):
         return TaskGetTrajectoryResponse.model_validate({"trajectory": []})
 
-    monkeypatch.setattr(tasks, "trajectory", trajectory)
+    cloud.get_trajectory = trajectory
 
     def no_http(**kwargs):
         raise AssertionError("unexpected screenshot download")
 
-    monkeypatch.setattr(cloud.httpx, "AsyncClient", no_http)
+    monkeypatch.setattr(httpx, "AsyncClient", no_http)
     result = CliRunner().invoke(agent, ["task", "trajectory", "abc"])
     assert result.exit_code == 0 and '"trajectory": []' in result.output

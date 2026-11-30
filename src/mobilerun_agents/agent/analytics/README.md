@@ -8,7 +8,8 @@
 
 - `__init__.py` — package entry.
 - `consumer.py` — `RunAnalytics` and product events.
-- `tracing.py` — run-scoped OpenInference tracing and exporters.
+- `tracing.py` — scopes OpenInference tracing to one run.
+- [`traces/`](traces/README.md) — pipeline construction, sampling and span privacy.
 
 **Examples:** `analytics = RunAnalytics(config.analytics, run_id)`; `analytics.on_observe(package, activity, step)` tracks package and activity changes when enabled. End the run with `await analytics.finish(success, steps)`.
 

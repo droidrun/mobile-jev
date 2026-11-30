@@ -5,7 +5,8 @@ from pydantic import ValidationError
 
 from mobilerun_agents.agent.action_selector.llm.models import MODELS
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import PROVIDER_KINDS, MobileConfig, OldConfigKeys
+from mobilerun_agents.config.user_config import PROVIDER_KINDS, MobileConfig
+from mobilerun_agents.config.utils.validation.errors import OldConfigKeys
 
 
 def test_llm_profiles_validate_the_same_providers_the_loader_supports():
@@ -65,7 +66,6 @@ def test_memory_block_defaults_and_custom_order():
     [
         ("executor.history", "executor.options.history.steps", "2"),
         ("planner.history", "planner.options.subgoal_history.subgoals", "2"),
-        ("executor.last_step_screenshot", "executor.options.last_step.screenshot", "false"),
     ],
 )
 def test_removed_memory_options_name_the_replacement(tmp_path, old, new, value):
@@ -76,6 +76,20 @@ def test_removed_memory_options_name_the_replacement(tmp_path, old, new, value):
         ConfigLoader.load(str(path))
     assert f"memory.{old}" in str(error.value)
     assert f"memory.{new}" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("yaml", "key"),
+    [
+        ("tracing: {langfuse_screenshots: true}", "langfuse_screenshots"),
+        ("memory: {executor: {last_step_screenshot: true}}", "last_step_screenshot"),
+    ],
+)
+def test_removed_screenshot_settings_are_rejected(tmp_path, yaml, key):
+    path = tmp_path / "agents.yaml"
+    path.write_text(yaml)
+    with pytest.raises(ValidationError, match=key):
+        ConfigLoader.load(str(path))
 
 
 def test_run_budgets():

@@ -42,14 +42,14 @@ class ConsoleLog:
             case Selected(thought=thought) if thought:
                 _log.debug("  thought: %s", self._line(thought))
             case Acted(action=action):
-                call = action.call
+                call = action.action
                 _log.info(
-                    "%s · %s %s", action.step, self._line(call.tool_name), "✓" if action.ok else "✗"
+                    "%s · %s %s", action.step, self._line(call.name), "✓" if action.ok else "✗"
                 )
                 if _log.isEnabledFor(logging.DEBUG):
                     _log.debug(
                         "  arguments: %s · result: %s",
-                        self._line(str(call.tool_kwargs)),
+                        self._line(str(dict(call.arguments))),
                         self._line(action.summary),
                     )
             case Repaired(attempt=attempt, reason=reason):

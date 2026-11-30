@@ -11,33 +11,39 @@ mobilerun agent configure fast --selector luna
 mobilerun agent run "Open Settings and read the Android version" DEVICE --setup fast
 ```
 
-Set the provider API key in the environment or save it with `agent providers add`. Profiles name reusable models, including Jev (TypeSafe). Setups choose a selector or a planner and executor, with optional LLM delegation for Jev. See the [agent CLI guide](src/mobilerun_agents/cli/agent/README.md). Agent runs may send screen contents to a model and incur provider charges; cloud-device charges follow the base CLI's `MOBILERUN_BILLING` setting without an additional run prompt.
+Set the provider API key in the environment or save it with `agent providers add`. Profiles name reusable models, including Jev (TypeSafe). Setups choose a selector or a planner and executor, with optional LLM delegation for Jev. See the [agent CLI guide](src/mobilerun_agents/cli/agent/README.md). Agent runs may send screen contents to a model and incur provider charges. Attaching to an existing cloud phone requires a cloud login, but does not prompt for approval by itself. If an operation requires approval (for example, resuming a cloud phone), the CLI prompts in a terminal and otherwise requires `--yes`. Use `--agent-config` for agent settings and `--config` for device settings.
 
 ## Operators
 
+This version pairs with `mobilerun==0.9.0`, `mobilerun-core==2.0.0`, and `mobilerun-sdk==6.4.0`. Pass a core `AsyncDevice` to each operator call. The caller owns the device and any supplied extensions.
+
 ```python
-from mobilerun_agents import AgentOperator, PlanningOperator, MacroAgentOperator
+from mobilerun_agents import AgentOperator, MacroAgentOperator, PlanningOperator
+from mobilerun_core import AsyncMobilerun
 
-# Direct selection and execution
-result = await AgentOperator().execute(device, "Read the battery level")
+async with AsyncMobilerun() as run:
+    device = await run.connect("emulator-5554", backend="local-android-adb")
+    result = await AgentOperator().do(device, "Read the battery level")
 
-# Planner selects subgoals; executor handles each one (requires a default planning setup)
-result = await PlanningOperator().execute(device, "Find and report the app version")
+    # Requires a default planning setup.
+    result = await PlanningOperator().do(device, "Find and report the app version")
 
-# Replay a macro, handing off to an agent if the screen diverges
-result = await MacroAgentOperator("macros/my-task/v1.jsonl").execute(device, "Finish the task")
+    # Replay a schema-2 macro, handing off on an eligible screen mismatch.
+    result = await MacroAgentOperator("macros/my-task/v1.jsonl").do(device, "Finish the task")
 ```
+
+Pass standalone framework extensions with `AgentOperator(extensions=[service])`; expose their tools with `@function`. Supply the handle explicitly to extensions that need it, for example `DictCredentials(values, device=device)`. Model-assisted macro repair does not run extension tools. Re-record macros made with the old schema.
 
 ### External operators
 
 To plug in your own operator, register it in your package's `pyproject.toml`:
 
 ```toml
-[project.entry-points."mobilerun.agents"]
+[project.entry-points."mobilerun.operators"]
 inventory = "my_package.plugin:InventoryOperator"
 ```
 
-Export a no-argument subclass of `mobilerun.core.operator.Operator`, or an already configured instance. After installing the package, call `await ExternalOperator("inventory").execute(device, "Count items")` (import `ExternalOperator` from `mobilerun_agents`). It loads the named operator once per wrapper, forwards `output`, `max_steps` and `timeout`, and returns the operator's `ExecutionResult` unchanged. The plugin owns execution and any logging or tracing it needs.
+Export a concrete `mobilerun.core.operator.Operator` subclass constructible with `extensions=` alone. After installing the package, call `await ExternalOperator("inventory", extensions=[service]).do(device, "Count items")` (import `ExternalOperator` from `mobilerun_agents`). It loads and constructs the plug-in once per wrapper and forwards the device, output type, step budget, and timeout. This package registers `agent` and `planning` in this group; `agent_macro` belongs only to `mobilerun.macro_handoff`.
 
 To add context without replacing the operator, [write a memory block](src/mobilerun_agents/agent/memory/README.md#write-your-own-block). Register its factory in `mobilerun.memory_blocks`, or pass it to an operator's `memory_blocks` mapping, then enable it by name in `agents.yaml`.
 
@@ -54,19 +60,19 @@ To add context without replacing the operator, [write a memory block](src/mobile
 
 ## Saved data and diagnostics
 
-The agent uses four workflow steps: observe → select → act → finish. Planning uses three: observe → plan → execute a child agent, with one planner memory per run and a fresh executor memory for each child. Blocks render from workflow state, not chat history. Screenshots used in prompts stay in memory; the agent never writes them to disk.
+The agent observes, selects, acts, and finishes. A planning run shares the same device, screen, and recorder with each child, but creates fresh executor memory for each subgoal. Last-step memory is text-only. Vision-enabled models can see the current live screen; model images are not stored in workflow state or exported to traces. Full screen recording is a separate, explicit choice.
 
-Each planner turn and executor action costs one step. Override the total with `PlanningOperator.execute(max_steps=...)`. The run stops when the budget runs out. If the planner takes the last step, it must call `complete` and report what blocked it if the goal is unfinished.
+Each planner turn and executor action costs one step. Override the total with `PlanningOperator().do(device, goal, max_steps=...)`. If the planner takes the last step, it must call `complete` and report what blocked it if the goal is unfinished.
 
-The device decides what is recorded. The agent reuses an existing recorder or wraps a plain device in `RecordingDevice(capture="actions")`. Set `record=False`, use `--no-record`, set `recording.enabled: false`, or set `MOBILERUN_AGENT_RECORDING_ENABLED=false` to opt out of agent recording (explicit operator settings take precedence).
+By default the agent uses framework action hooks without wrapping the core device. Set `record=False`, use `--no-record`, set `recording.enabled: false`, or set `MOBILERUN_AGENT_RECORDING_ENABLED=false` to opt out. An enclosing recording veto also applies. To borrow a recorder, enter it on the same device and pass it with `recorder=`. The caller still owns its lifetime.
 
-| Recording | What core saves |
+| Recording | What the framework saves |
 |---|---|
-| Explicit `RecordingDevice(capture="full")` (recorder default) | Action, arguments, outcome and timing, plus before/after fingerprints, redacted UI and context JSON, and **unredacted** screenshots when available. |
-| Agent auto-wraps a plain device with `capture="actions"` | Action, arguments (secrets and known OTPs masked), outcome and timing. No extra observations for recording. |
-| `StealthDevice` anywhere in the chain or recording opt-out (e.g. `--no-record`) | Nothing during the agent run, even with an existing recorder. |
+| `ActionRecording` (default) | Actions, masked arguments, outcome and timing. No extra observations for recording. |
+| `ScreenRecording` or `full_evidence=True` | Action evidence plus before/after fingerprints, redacted screen data, and **unredacted** screenshots when available. |
+| Recording veto or opt-out | No recording for the run, including with a borrowed recorder. |
 
-Core writes `run.json`, `steps.jsonl` and, for full recording, `screens/` under `<MOBILERUN_RUNS_DIR>/<run_id>/`. The agent adds only `agent.json` with reasoning linked to step IDs. Macros are built from `steps.jsonl` into `<MOBILERUN_MACRO_DIRECTORY>/<name>/vN.jsonl`. Actions-only macros replay without screen guards, but repair needs a recorded after fingerprint. Treat run records, screenshots and macros as private device data.
+The framework writes `run.json`, `steps.jsonl`, and, for full recording, `screens/` under `<MOBILERUN_RUNS_DIR>/<run_id>/`. The agent adds `agent.json` with reasoning linked to step IDs. Published macros use `<MOBILERUN_MACRO_DIRECTORY>/<name>/vN.jsonl`. Actions-only macros replay without screen guards; repair needs a recorded after fingerprint. Treat run records, screenshots and macros as private device data.
 
 Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. The agent uses standard logging; Mobilerun's `secret_scope` masks sensitive values in log records during sensitive calls. Persisted agent evidence is sanitized; run data and macros remain private device data.
 

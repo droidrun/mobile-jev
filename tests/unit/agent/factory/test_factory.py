@@ -14,6 +14,8 @@ from llama_index.core.llms import ChatMessage
 from llama_index.llms.anthropic import Anthropic
 from llama_index.llms.openai.responses import OpenAIResponses
 from mobilerun.cli.app import cli
+from mobilerun.models.screen import ScreenView
+from mobilerun_core import AsyncMobilerun
 from openai import RateLimitError
 
 from mobilerun_agents.agent.action_selector import LlamaIndexLLMSelector
@@ -21,11 +23,19 @@ from mobilerun_agents.agent.action_selector.llm.calls import achat
 from mobilerun_agents.agent.action_selector.llm.factory import build_llm, capabilities
 from mobilerun_agents.agent.action_selector.loader import default_setup
 from mobilerun_agents.agent.auth import store
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import LLMProfile, MobileConfig, SetupConfig
+from mobilerun_agents.config.user_config import (
+    AgentConfig,
+    LLMProfile,
+    MobileConfig,
+    SetupConfig,
+    ToolsConfig,
+)
 from mobilerun_agents.errors import UnknownModel
 from tests.unit.agent.action_selector.fixtures import Turn
-from tests.unit.device_fixtures import MemoryDevice
+from tests.unit.device_fixtures import FakeDriver, fake_device
 
 
 @pytest.fixture
@@ -152,7 +162,7 @@ async def test_anthropic_without_offline_thinking_capability(monkeypatch):
 async def test_openai_planner_requires_one_native_tool_on_the_wire(monkeypatch):
     from workflows import Context
 
-    from mobilerun_agents.agent.memory.memory import build_planner_memory
+    from mobilerun_agents.agent.memory.memory import RunMemory
     from mobilerun_agents.agent.planner import Plan
     from mobilerun_agents.agent.workflows.core.state import PlanningState
     from mobilerun_agents.config.user_config import AgentConfig
@@ -185,7 +195,7 @@ async def test_openai_planner_requires_one_native_tool_on_the_wire(monkeypatch):
         default_setup="planned",
     )
     ConfigLoader.save(config)
-    memory = build_planner_memory(config, state, "android")
+    memory = RunMemory.for_planner(config, state, "android")
     try:
         assert await (await default_setup()).planner.plan(ctx, memory) == Plan(("Check status",))
     finally:
@@ -295,18 +305,20 @@ async def test_unknown_model_fails_at_build_time(monkeypatch, provider, adapter,
     assert "Private adapter details" not in message
 
 
-def test_cli_reports_unknown_model_before_device_target(stale_openai_metadata, monkeypatch):
-    def device_target(**options):
-        pytest.fail("The device target must not be resolved for an unknown model")
+def test_cli_reports_unknown_model_after_device_selection(stale_openai_metadata, monkeypatch):
+    async def connect(*args, **options):
+        return fake_device()
 
-    monkeypatch.setattr("mobilerun_agents.cli.agent.run._device_target", device_target)
+    monkeypatch.setattr(AsyncMobilerun, "connect", connect)
     monkeypatch.setenv("OPENAI_API_KEY", "fake")
     ConfigLoader.save(
         MobileConfig(
             profiles={"default": LLMProfile(provider="openai", model="gpt-6-sol")},
         )
     )
-    result = CliRunner().invoke(cli, ["agent", "run", "read settings", "emulator-5554"])
+    result = CliRunner().invoke(
+        cli, ["agent", "run", "read settings", "serial"], catch_exceptions=False
+    )
     assert result.exit_code == 1
     line = result.stderr.splitlines()[-1]
     assert "openai adapter" in line and "doesn't know model 'gpt-6-sol'" in line
@@ -409,17 +421,23 @@ async def test_native_registry_roundtrip(monkeypatch, provider, model, api):
     install_transport(monkeypatch, provider, payload)
     options = {"max_tokens": 1024, "context_window": 8192} if provider == "gemini" else {}
     llm = await build_llm(provider, model, "fake", temperature=0.2, **options)
-    selector = LlamaIndexLLMSelector(llm, native_tool_api=api)
-    turn = Turn(
-        goal="open battery and check status",
-        device=MemoryDevice(
-            supported_operations={"tap", "input_text", "swipe", "start_app", "press_button"}
-        ),
+    selector = LlamaIndexLLMSelector(
+        llm, native_tool_api=api, config=AgentConfig(streaming=False, parallel_tools=False)
     )
-    result = await turn.select(selector, parallel_tools=False)
-    [call] = result.calls
-    assert call.tool_name == "wait"
-    assert turn.registry.by_name[call.tool_name].action.name == "wait"
+    device = fake_device(
+        driver=FakeDriver(supported={"tap", "input_text", "swipe", "start_app", "press_button"})
+    )
+    async with device:
+        registry = ToolRegistry.from_tools(device, (), ToolsConfig())
+        turn = Turn(
+            goal="open battery and check status",
+            device=device,
+            registry=registry,
+            snapshot=StepSnapshot(ui=ScreenView()),
+        )
+        [call] = (await turn.select(selector)).calls
+        assert call.tool_name == "wait"
+        assert registry.resolve(call).tool_name == "wait"
     (body,) = captured
     specs = body["tools"]
     if api == "responses":
@@ -441,9 +459,7 @@ async def test_native_registry_roundtrip(monkeypatch, provider, model, api):
     elif api == "gemini":
         specs = [f for group in specs for f in group["functionDeclarations"]]
     names = {s["name"] for s in specs}
-    assert (
-        {"start_app", "press_button", "wait", "complete"} <= names <= turn.registry.by_name.keys()
-    )
+    assert {"start_app", "key", "wait", "complete"} <= names <= turn.registry.by_name.keys()
     assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) for n in names)
     for spec in specs:
         schema = spec.get("parametersJsonSchema") or spec.get("parameters") or spec["input_schema"]

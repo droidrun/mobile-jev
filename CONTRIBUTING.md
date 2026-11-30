@@ -1,18 +1,26 @@
 # Contributing
 
-Use Python 3.11–3.13. Add-on code belongs in `src/mobilerun_agents/`; keep the Mobilerun base checkout read-only. Test installed split wheels, never editable installs or `PYTHONPATH=src`.
+Use Python 3.11–3.13. Add-on code belongs in `src/mobilerun_agents/`; keep the framework and core checkouts read-only. An editable development environment is useful for quick checks, but does not verify the installed distribution.
 
 ## Development checks
 
 ```sh
-uv lock --check
-python3 scripts/prepare_split_env.py --base-source ../mobilerun --env .venv --extras dev,langfuse
 .venv/bin/python -m pytest
+.venv/bin/python -m mypy src
 .venv/bin/python -m black --check --diff src tests scripts
 .venv/bin/python -m ruff check src tests scripts
+git diff --check
+
+uv lock --check
+uv build
+uv build --wheel --out-dir .build/sdist-wheel dist/mobilerun_agents-0.1.0.tar.gz
+uv venv --python 3.13 .build/wheel-env
+uv pip install --python .build/wheel-env/bin/python 'dist/mobilerun_agents-0.1.0-py3-none-any.whl[dev,langfuse]'
+.build/wheel-env/bin/python scripts/check_base_api.py
+.build/wheel-env/bin/python -m pytest
 ```
 
-Run the split harness with an external Python 3.11–3.13 interpreter; it recreates `.venv`. You may instead use `--base-wheel PATH` or `--base-version VERSION`. A published-base compatibility failure is a release blocker.
+For unpublished dependency versions, build the matching framework and core wheels and pass both wheel paths to the same `uv pip install` command. Do not replace your editable environment or inject sources into wheel verification. A published dependency compatibility failure is a release blocker.
 
 ## Tests and safety
 

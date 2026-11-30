@@ -4,6 +4,8 @@
 
 **What belongs here / what doesn't:** Planners receive `Context[PlanningState]` and run-scoped LlamaIndex `Memory` and return a decision. They do not execute actions or write workflow state. `LlamaIndexPlanner` requires a `set_plan`, `complete`, or configured memory-tool call. It sends system instructions, memory, then a step message with the full current UI and device context. Vision-capable models also get the current screenshot if available.
 
+The workflow passes the live screen to `with_screen` for one turn. The base hook ignores it, so existing custom planners need no changes. Custom planners can override `wants_screenshot` to skip the default capture. `LlamaIndexPlanner` skips it for text-only models; vision images are sent only in the step message, never kept in workflow state or memory.
+
 `memory.planner.blocks` defaults to setup, goal, the last subgoal, and older subgoal history. The latest subgoal includes the before and after app/activity, failure evidence, and any raw Jev abstention data. Older entries are capped by `memory.planner.options.subgoal_history.subgoals` (default 5) and dropped oldest first under token pressure. The planner stores no chat history; `read_memory(memory, ctx)` renders from live workflow state.
 
 Planner turns and executor actions each use one step from the same budget. If only one step remains when the planner is called, it must call `complete` and report any blocker instead of setting another plan.

@@ -5,17 +5,15 @@ import yaml
 from click.testing import CliRunner
 from filelock import FileLock
 from mobilerun.cli.base import menu, prompts
+from mobilerun_core import AsyncMobilerun
 from pydantic import ValidationError
 
 from mobilerun_agents.agent.auth import store
 from mobilerun_agents.cli.agent.group import agent
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import (
-    DecisionProfile,
-    LLMProfile,
-    MobileConfig,
-    OldConfigKeys,
-)
+from mobilerun_agents.config.user_config import DecisionProfile, LLMProfile, MobileConfig
+from mobilerun_agents.config.utils.validation.errors import OldConfigKeys
+from tests.unit.device_fixtures import fake_device
 
 
 def invoke(*args, input=None):
@@ -506,20 +504,24 @@ def test_configure_show_prompts_for_setup_in_terminal(monkeypatch):
     assert "second:" in output and "first:" not in output
 
 
-def test_run_on_old_config_has_one_actionable_error():
+def test_run_on_old_config_has_one_actionable_error(monkeypatch):
+    async def connect(*args, **kwargs):
+        return fake_device()
+
+    monkeypatch.setattr(AsyncMobilerun, "connect", connect)
     path = ConfigLoader.get_user_config_path()
     path.parent.mkdir(parents=True)
     path.write_text("agent: {selector: old-secret}\n")
-    result = invoke("run", "do something")
+    result = invoke("run", "do something", "serial")
     assert result.exit_code == 1
     assert result.output.strip() == (
         "Error: Config uses old keys; run: mobilerun agent profiles add … / agent configure …"
     )
 
 
-def test_missing_agent_config_ignores_base_env_path_and_does_not_write(tmp_path, monkeypatch):
+def test_missing_agent_config_with_only_base_settings_does_not_write(tmp_path, monkeypatch):
     base_path = tmp_path / "config.yaml"
-    base_path.write_text("agent: {max_steps: 7}\n")
+    base_path.write_text("device: {platform: ios}\n")
     monkeypatch.setenv("MOBILERUN_CONFIG", str(base_path))
 
     assert ConfigLoader.load() == MobileConfig()

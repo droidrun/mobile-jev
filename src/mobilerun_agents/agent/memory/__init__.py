@@ -1,5 +1,5 @@
 from .blocks import StateBlock
-from .memory import read_memory
-from .registry import BlockContext, BlockFactory
+from .models import BlockContext, BlockFactory
+from .utils.rendering.read import read_memory
 
 __all__ = ["BlockContext", "BlockFactory", "StateBlock", "read_memory"]

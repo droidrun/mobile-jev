@@ -1,15 +1,16 @@
 import asyncio
 from threading import Event
-from unittest.mock import Mock, patch
 
 import pytest
-from mobilerun.config.user_config import TracingConfig
+from mobilerun.utils.redaction import Redactor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
 from mobilerun_agents.agent.analytics import tracing
+from mobilerun_agents.agent.analytics.traces.pipeline import TracePipeline
+from mobilerun_agents.config.user_config import TracingConfig
 
 
 @pytest.mark.parametrize("interruption", [asyncio.CancelledError, KeyboardInterrupt])
@@ -25,7 +26,9 @@ def test_interrupted_run_does_not_start_a_slow_trace_flush(monkeypatch, interrup
 
     processor = BatchSpanProcessor(SlowExporter(), schedule_delay_millis=60_000)
     provider = TracerProvider(shutdown_on_exit=False, active_span_processor=processor)
-    monkeypatch.setattr(tracing, "_setup", lambda _: tracing._Pipeline(("fake",), provider, None))
+    monkeypatch.setattr(
+        TracePipeline, "for_config", lambda _: TracePipeline(("fake",), provider, None)
+    )
 
     async def exercise():
         async with tracing.trace_run(TracingConfig(enabled=True), "interrupted"):
@@ -49,9 +52,9 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
 
     exported = InMemorySpanExporter()
     monkeypatch.setattr(
-        tracing, "_phoenix_processor", lambda endpoint: SimpleSpanProcessor(exported)
+        TracePipeline, "_phoenix_processor", lambda endpoint: SimpleSpanProcessor(exported)
     )
-    monkeypatch.setattr(tracing, "_pipeline", None)
+    monkeypatch.setattr(TracePipeline, "_instance", None)
     dispatcher = get_dispatcher(__name__)
 
     @dispatcher.span
@@ -59,7 +62,14 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         return prompt
 
     async def exercise():
-        async with tracing.trace_run(TracingConfig(enabled=True), "first") as run:
+        redactor = Redactor()
+        async with tracing.trace_run(
+            TracingConfig(enabled=True), "first", redactor=redactor
+        ) as run:
+            redactor.remember_codes("474820")
+            from opentelemetry.trace import get_current_span
+
+            get_current_span().set_attribute("agent.test", "Code 474 820")
             select_action("secret")
             run.finish(True, 2)
         select_action("outside")
@@ -73,6 +83,7 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         assert child.parent.span_id == root.context.span_id
         assert child.attributes["session.id"] == "first"
         assert root.attributes["agent.success"] is True and root.attributes["agent.steps"] == 2
+        assert root.attributes["agent.test"] == "Code ***"
         assert "secret" not in str(child.attributes)
     finally:
         LlamaIndexInstrumentor().uninstrument()
@@ -84,10 +95,12 @@ def test_failed_span_exports_type_without_private_exception_text(monkeypatch, ba
     from openinference.instrumentation.llama_index import LlamaIndexInstrumentor
 
     exported = InMemorySpanExporter()
-    monkeypatch.setattr(tracing, "_pipeline", None)
+    monkeypatch.setattr(TracePipeline, "_instance", None)
     clients = []
     if backend == "phoenix":
-        monkeypatch.setattr(tracing, "_phoenix_processor", lambda _: SimpleSpanProcessor(exported))
+        monkeypatch.setattr(
+            TracePipeline, "_phoenix_processor", lambda _: SimpleSpanProcessor(exported)
+        )
     else:
         langfuse = pytest.importorskip("langfuse")
         sdk = langfuse.Langfuse
@@ -138,20 +151,6 @@ def test_failed_span_exports_type_without_private_exception_text(monkeypatch, ba
             client.shutdown()
 
 
-def test_screenshot_only_sent_when_explicitly_enabled():
-    pytest.importorskip("langfuse")
-    from langfuse.api import MediaContentType
-    from langfuse.media import LangfuseMedia
-
-    client = Mock()
-    with patch("langfuse.media.LangfuseMedia", wraps=LangfuseMedia) as media:
-        for enabled in [False, True]:
-            tracing.RunTrace(None, client, enabled).screenshot(b"png")
-        media.assert_called_once_with(content_bytes=b"png", content_type=MediaContentType.IMAGE_PNG)
-    client.create_event.assert_called_once()
-    assert type(client.create_event.call_args.kwargs["input"]) is LangfuseMedia
-
-
 def test_langfuse_exports_root_and_llm_without_replacing_host_provider(monkeypatch):
     langfuse = pytest.importorskip("langfuse")
     from llama_index.core.llms import CompletionResponse, MockLLM
@@ -177,7 +176,7 @@ def test_langfuse_exports_root_and_llm_without_replacing_host_provider(monkeypat
         return client
 
     monkeypatch.setattr(langfuse, "Langfuse", local_client)
-    monkeypatch.setattr(tracing, "_pipeline", None)
+    monkeypatch.setattr(TracePipeline, "_instance", None)
     config = TracingConfig(
         enabled=True,
         provider="langfuse",

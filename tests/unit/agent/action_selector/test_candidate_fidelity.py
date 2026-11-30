@@ -1,14 +1,16 @@
 """Adapted from origin/develop:tests/test_device_action_candidates.py.
 
-Construct public UIState records directly rather than invoking private parsers.
+Use projected screen rows for label cases and a fake driver for formatter integration.
 The test names retain the corresponding develop cases where applicable.
 """
 
 import pytest
-from mobilerun.core.state.formatters import IndexedFormatter
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.core.screen import ScreenProvider
 
 from mobilerun_agents.agent.tools.helpers import element_targets
+from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
+from tests.unit.device_fixtures import FakeDriver, fake_device
+from tests.unit.screen_fixtures import screen_view
 
 
 def node(index, cls, bounds, name="", descendants=None, **extra):
@@ -29,7 +31,7 @@ def labels(elements):
         elements = [{"descendants": 0, **e} for e in elements]
     return [
         _semantic_label(label)
-        for _, label in element_targets(UIState(elements, "", "", {}, 1080, 2400))
+        for _, label in element_targets(screen_view(elements=elements, input_size=(1080, 2400)))
     ]
 
 
@@ -76,7 +78,8 @@ def test_empty_field_takes_the_label_beside_it():
     ) == ['Click text field "Name"']
 
 
-def test_empty_formatted_field_does_not_report_its_class_as_contents():
+@pytest.mark.anyio
+async def test_empty_formatted_field_does_not_report_its_class_as_contents():
     tree = {
         "isClickable": False,
         "children": [
@@ -94,10 +97,44 @@ def test_empty_formatted_field_does_not_report_its_class_as_contents():
             },
         ],
     }
-    choices = labels(IndexedFormatter().format(tree, {})[2])
+    driver = FakeDriver(
+        ui_tree={
+            "a11y_tree": [tree],
+            "device_context": {"screen_bounds": {"width": 1080, "height": 2400}},
+        }
+    )
+    async with fake_device(driver=driver) as device:
+        projected = StepSnapshot.from_screen(await ScreenProvider(device).observe())
+    choices = labels(projected.ui.elements)
     assert [label for label in choices if label.startswith("Click text field")] == [
         'Click text field "Name"'
     ]
+
+
+@pytest.mark.anyio
+async def test_native_flags_and_focus_control_indexed_choices():
+    tree = [
+        {
+            "className": f"android.widget.{kind}",
+            "text": label,
+            "boundsInScreen": {"left": 20, "top": y, "right": 300, "bottom": y + 70},
+            **flags,
+        }
+        for y, kind, label, flags in (
+            (100, "Button", "Disabled", {"isClickable": True, "isEnabled": False}),
+            (200, "Button", "Hidden", {"isClickable": True, "isVisibleToUser": False}),
+            (300, "Button", "Static", {"isClickable": False}),
+            (400, "EditText", "Input", {"isEditable": True, "isFocused": True}),
+        )
+    ]
+    driver = FakeDriver(ui_tree={"a11y_tree": tree})
+    async with fake_device(driver=driver) as device:
+        live = await ScreenProvider(device).observe()
+        step = StepSnapshot.from_screen(live)
+    assert step.ui is live.ui
+    options = element_targets(step.ui)
+    assert [index for index, _ in options] == [4]
+    assert "focused" in options[0][1]
 
 
 def test_field_keeps_its_label_over_a_cell_with_the_same_bounds():
@@ -114,7 +151,7 @@ def test_unlabelled_clickable_container_is_offered_with_its_clickable_child():
         node(1, "Cell", "0,600,400,800", descendants=1),
         node(2, "Button", "0,650,400,700", "Edit", descendants=0),
     ]
-    options = element_targets(UIState(elements, "", "", {}, 1080, 2400))
+    options = element_targets(screen_view(elements=elements, input_size=(1080, 2400)))
     assert [(index, _semantic_label(label)) for index, label in options] == [
         (1, "Click unnamed Cell"),
         (2, 'Click button "Edit"'),
@@ -313,10 +350,10 @@ def test_keyboard_submit_keeps_its_label_without_filtering_other_clickable_nodes
     assert result == ['Click button "Hidden"', 'Click button "A"', 'Click keyboard key "Search"']
 
 
-@pytest.mark.parametrize("focused_text,expected", [("", []), ("2", ["2"])])
-def test_focus_is_marked_only_on_the_one_focused_field(focused_text, expected):
-    ui = UIState(
-        [
+@pytest.mark.parametrize("focused_index,expected", [(None, []), (2, ["2"])])
+def test_focus_is_marked_only_on_the_one_focused_field(focused_index, expected):
+    ui = screen_view(
+        elements=[
             dict(
                 index=i,
                 className="EditText",
@@ -326,11 +363,8 @@ def test_focus_is_marked_only_on_the_one_focused_field(focused_text, expected):
             )
             for i in (1, 2, 3)
         ],
-        "",
-        "",
-        {"isEditable": True, "focusedElement": {"resourceId": "shop:id/qty", "text": focused_text}},
-        1080,
-        2400,
+        focused_index=focused_index,
+        input_size=(1080, 2400),
     )
     assert [
         label.split('"')[1] for _, label in element_targets(ui) if "focused" in label
@@ -338,12 +372,9 @@ def test_focus_is_marked_only_on_the_one_focused_field(focused_text, expected):
 
 
 def test_invalid_focus_metadata_does_not_discard_valid_options():
-    ui = UIState(
-        [dict(index=1, text="Save", bounds="0,600,200,700")],
-        "",
-        "",
-        {"focusedElement": "invalid"},
-        1080,
-        2400,
+    ui = screen_view(
+        elements=[dict(index=1, text="Save", bounds="0,600,200,700")],
+        focused_index=99,
+        input_size=(1080, 2400),
     )
     assert [_semantic_label(label) for _, label in element_targets(ui)] == ["Click Save"]

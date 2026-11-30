@@ -35,7 +35,10 @@ LAYERS = {
 }
 TOOL_LAYERS = {
     "agent.tools.helpers": 0,
-    "agent.tools.base": 1,
+    "agent.tools.utils": 0,
+    "agent.tools.models": 1,
+    "agent.tools.declarations": 1,
+    "agent.tools.projections": 1,
     "agent.tools.atomic": 2,
     "agent.tools.registry": 3,
     "agent.tools": 4,

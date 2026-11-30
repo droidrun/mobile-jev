@@ -4,29 +4,27 @@ import asyncio
 import math
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from uuid import uuid4
 
 from llama_index.core.memory import Memory
 from llama_index.core.tools import BaseTool, ToolSelection
-from mobilerun.core.devices import Device
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.models.screen import ScreenView
+from mobilerun_core import Action, AsyncDevice
 from workflows import Context
 
-from mobilerun_agents.agent.action_selector.base import (
-    ActionSelector,
-    Selection,
-    previous_action_feedback,
-    screenshot_bytes,
-)
+from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
-from mobilerun_agents.agent.action_selector.llm.parsing import ToolCall
 from mobilerun_agents.agent.events import Detail
 from mobilerun_agents.agent.logs.memory import report_memory
 from mobilerun_agents.agent.memory import read_memory
-from mobilerun_agents.agent.tools.atomic import AtomicTool, has_device_atomic_exception
-from mobilerun_agents.agent.tools.helpers import device_dimensions, visual_tool_names
+from mobilerun_agents.agent.tools.atomic import (
+    AtomicTool,
+    has_device_atomic_exception,
+    is_native_tool,
+)
+from mobilerun_agents.agent.tools.helpers import visual_tool_names
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.state import AgentState, JevAbstention
 from mobilerun_agents.config.loader import ConfigLoader
@@ -37,7 +35,7 @@ from mobilerun_agents.errors import SelectorCannotServe
 
 @dataclass
 class ActionCandidate:
-    action: ToolCall
+    action: Action
     description: str
     point_space: tuple[float, float] | None = None
     context: str = ""
@@ -46,7 +44,7 @@ class ActionCandidate:
 @dataclass
 class DecisionInput:
     goal: str
-    state: UIState | None = None
+    state: ScreenView | None = None
     memory: str = ""
     screenshot: bytes | None = None
     registry: Mapping[str, BaseTool] = field(default_factory=dict)
@@ -67,7 +65,7 @@ class DecisionInput:
             "goal": self.goal,
             "available_tools": available,
             "registered_tools": set(self.registry),
-            "can_type": "input_text" in available,
+            "can_type": "type" in available,
             "can_scroll": "swipe" in available,
             "can_locate": any(o.point_space for o in self.options),
             "can_complete": "complete" in available,
@@ -93,13 +91,6 @@ class DecisionModel(Protocol):
     def locates_points(self) -> bool: ...
 
     async def decide(self, request: DecisionInput) -> Decision | None: ...
-
-
-def requires_typed_completion(registry: ToolRegistry) -> bool:
-    complete = registry.by_name.get("complete")
-    return complete is not None and "output" in complete.metadata.get_parameters_dict().get(
-        "properties", {}
-    )
 
 
 class DecisionSelector(ActionSelector):
@@ -143,15 +134,15 @@ class DecisionSelector(ActionSelector):
     async def select(
         self,
         ctx: Context[AgentState],
-        device: Device,
+        device: AsyncDevice,
         memory: Memory,
         registry: ToolRegistry,
         extra: tuple[AtomicTool, ...] = (),
         intent: str = "",
     ) -> Selection:
         # The wrapper advertises that it can handle typed output via its handoff option.
-        if requires_typed_completion(registry) and not any(
-            tool.name == "delegate" for tool in extra
+        if registry.requires_typed_completion and not any(
+            tool.action.name == "delegate" for tool in extra
         ):
             raise SelectorCannotServe(
                 "Jev cannot produce typed output. Use an LLM selector or a delegate."
@@ -161,36 +152,48 @@ class DecisionSelector(ActionSelector):
         snapshot = state.current
         if snapshot is None:
             raise ValueError("Selection requires a current observation")
+        snapshot, live = await self._selection_screen(
+            ctx, snapshot, registry, vision=self.vision != "off"
+        )
         ui = snapshot.ui
-        only = self.vision == "only"
+        only = self.vision == "only" or not device.state_provider.tree_supported
+        screenshot = (
+            await asyncio.to_thread(live.render_screenshot)
+            if live is not None and self.vision != "off"
+            else None
+        )
         tools = registry.tools()
-        coordinates, indexed = visual_tool_names(tools)
+        coordinates, indexed = visual_tool_names(
+            member for member in tools if is_native_tool(member)
+        )
+        fixed = {
+            member.metadata.get_name() for member in tools if has_device_atomic_exception(member)
+        }
         exclude = self.exclude
-        if self.vision == "off":
-            fixed = {
-                member.metadata.get_name()
-                for member in tools
-                if has_device_atomic_exception(member)
-            }
+        if not screenshot:
             exclude |= coordinates - fixed
-        if only or not ui.elements:
+        space = ui.geometry.input_size
+        if space is None or live is None:
+            exclude |= coordinates
+        if only or not ui.elements or live is None:
             exclude |= indexed
         offered = {member.metadata.get_name(): member for member in registry.tools(exclude)}
-        options = self._candidates(await registry.atomic_tools(exclude, ui, state.goal))
-        screenshot = None if self.vision == "off" else await screenshot_bytes(ctx, snapshot, device)
-        if only and screenshot and self.model.locates_points and "tap" in offered:
-            provider = device.state._resolved_provider
-            space = device_dimensions(ui, provider.requires_coordinate_tools)
-            if min(space) >= 4 and (
-                not provider.requires_active_contract_for_coords or ui.coordinate_contract_active
-            ):
-                options += (
-                    ActionCandidate(
-                        ToolCall("tap"),
-                        render_prompt(config.candidate_prompt, kind="tap"),
-                        space,
-                    ),
-                )
+        options = self._candidates(await registry.atomic_tools(exclude, snapshot, state.goal))
+        if (
+            only
+            and screenshot
+            and self.model.locates_points
+            and "tap" in offered
+            and space is not None
+            and min(space) >= 4
+        ):
+            options += (
+                ActionCandidate(
+                    Action("tap", {}, "device"),
+                    render_prompt(config.candidate_prompt, kind="tap"),
+                    space,
+                ),
+            )
         limit = self.model.max_options
         if limit is not None and len(extra) > limit:
             raise ValueError("Extra options exceed the decision model option limit")
@@ -203,7 +206,7 @@ class DecisionSelector(ActionSelector):
             raise SelectorCannotServe(f"Jev has no usable action among: {names}.")
         context = await read_memory(memory, ctx)
         report_memory(ctx, memory, context)
-        step_context = [previous_action_feedback(state), state.repair]
+        step_context = [self._previous_action_feedback(state), state.repair]
         if snapshot.device_context:
             step_context.append(snapshot.model_dump_json(include={"device_context"}))
         model_request = DecisionInput(
@@ -229,8 +232,7 @@ class DecisionSelector(ActionSelector):
     @staticmethod
     def _candidates(atomic: tuple[AtomicTool, ...]) -> tuple[ActionCandidate, ...]:
         return tuple(
-            ActionCandidate(ToolCall(tool.name, tool.parameters), tool.label, context=tool.context)
-            for tool in atomic
+            ActionCandidate(tool.action, tool.label, context=tool.context) for tool in atomic
         )
 
     @staticmethod
@@ -274,7 +276,7 @@ class DecisionSelector(ActionSelector):
                 x, y = self._place(
                     decision.point, option.point_space, config.invalid_arguments_prompt
                 )
-                action = ToolCall(action.name, {**action.parameters, "x": x, "y": y})
+                action = replace(action, arguments={**action.arguments, "x": x, "y": y})
         if index is None or any(
             score is not None and score < min_confidence
             for score in (decision.confidence, decision.target_confidence)
@@ -298,15 +300,15 @@ class DecisionSelector(ActionSelector):
                 ),
             )
         if action.name == "complete":
-            action = ToolCall(
-                action.name, {**action.parameters, "message": decision.message or None}
+            action = replace(
+                action, arguments={**action.arguments, "message": decision.message or None}
             )
         return Selection(
             calls=[
                 ToolSelection(
                     tool_id=f"call_{uuid4().hex}",
                     tool_name=action.name,
-                    tool_kwargs=action.parameters,
+                    tool_kwargs=dict(action.arguments),
                 )
             ],
             thought=decision.thought or None,

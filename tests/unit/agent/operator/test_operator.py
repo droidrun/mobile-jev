@@ -5,15 +5,17 @@ from datetime import date
 from enum import Enum
 from importlib import metadata
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from llama_index.core.tools import ToolSelection
 from mobilerun.core.credentials import DictCredentials
-from mobilerun.core.devices import RecordingDevice, StealthDevice
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.core.extensions import Extension, function
+from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
 from mobilerun.macro import load_macro
 from mobilerun.macro.settings import get_macro_settings
+from mobilerun.models.context import ContextItem
+from mobilerun.models.results import ExecutionResult
+from mobilerun_core import AsyncDevice
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -34,37 +36,19 @@ from mobilerun_agents import (
 from mobilerun_agents.agent.action_selector import ActionSelector
 from mobilerun_agents.agent.events import Acted, Finished
 from mobilerun_agents.agent.memory import read_memory
-from mobilerun_agents.agent.memory.memory import _RunMemory
+from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.operators import agent as agent_entry
 from mobilerun_agents.agent.operators import consumers
+from mobilerun_agents.agent.operators import planning as planning_entry
 from mobilerun_agents.agent.planner import Finish, Plan, Planner
-from mobilerun_agents.agent.tools.registry import ToolRegistry
-from mobilerun_agents.agent.workflows.core.state import Outcome
+from mobilerun_agents.agent.workflows.core.state import Outcome, TerminalStatus
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.user_config import MobileConfig
-from tests.unit.device_fixtures import MemoryDevice
+from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, fake_device
 
 
 class Answer(BaseModel):
     count: int
-
-
-class Phone(MemoryDevice):
-    def __init__(self):
-        super().__init__(supported_operations=frozenset({"input_text"}))
-        self._set_state_provider(
-            SimpleNamespace(
-                get_state=self.refresh, get_final_state=self.refresh, capabilities=set()
-            )
-        )
-
-    async def refresh(self):
-        return UIState([], "", "", {"packageName": "fixture.app"}, 0, 0)
-
-    async def context(self):
-        return []
-
-    async def screenshot(self, hide_overlay=True):
-        return b"fake screenshot"
 
 
 class Script(ActionSelector):
@@ -118,7 +102,7 @@ async def test_configured_notes_are_callable_and_visible_next_turn(planning, ena
                 ]
             )
 
-    config = MobileConfig(recording={"enabled": False})
+    config = MobileConfig(recording={"enabled": False}, analytics={"enabled": False})
     if enabled:
         config.memory.executor.blocks.append("notes")
         config.memory.planner.blocks.append("notes")
@@ -133,7 +117,7 @@ async def test_configured_notes_are_callable_and_visible_next_turn(planning, ena
         else AgentOperator(Selector())
     )
     with ConfigLoader.override(config):
-        result = await operator.execute(Phone(), "Save observations", max_steps=5)
+        result = await operator.do(fake_device(), "Save observations", max_steps=5)
     assert result.success
     if planning:
         assert result.steps == (5 if enabled else 3)
@@ -153,15 +137,19 @@ async def test_planner_can_save_note_without_budget_for_another_subgoal():
     from mobilerun_agents.agent.planner import LlamaIndexPlanner
     from tests.unit.agent.planner.test_llama_index import Replies
 
-    config = MobileConfig(recording={"enabled": False}, memory={"planner": {"blocks": ["notes"]}})
+    config = MobileConfig(
+        recording={"enabled": False},
+        analytics={"enabled": False},
+        memory={"planner": {"blocks": ["notes"]}},
+    )
     llm = Replies()
     llm._calls = [
         ("note", {"text": "Battery full"}),
         ("complete", {"success": True, "message": "done"}),
     ]
     with ConfigLoader.override(config):
-        result = await PlanningOperator(LlamaIndexPlanner(llm), Script()).execute(
-            Phone(), "Check the battery", max_steps=2
+        result = await PlanningOperator(LlamaIndexPlanner(llm), Script()).do(
+            fake_device(), "Check the battery", max_steps=2
         )
     assert result.success and result.steps == 2
     (first, first_tools), (second, second_tools) = llm._requests
@@ -191,135 +179,212 @@ def config(monkeypatch, tmp_path):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("planning", [False, True])
+async def test_operator_supplies_extensions_and_context_per_run(config, monkeypatch, planning):
+    context_reads = []
+    sessions = []
+
+    class Service(Extension):
+        async def context(self):
+            context_reads.append(self)
+            return [ContextItem(source="fixture", kind="status", data={"state": "ready"})]
+
+    @tool
+    async def count() -> int:
+        """Return a fixture count."""
+        return 1
+
+    async def execute_workflow(
+        factory, cfg, device, goal, tools, output, max_steps, timeout, **options
+    ):
+        assert device is phone and cfg is config
+        assert tools == (count,) and output is Answer
+        assert options["extensions"] is operator.extensions
+        assert options["extensions"] == (service,)
+        assert (goal, max_steps, timeout) == ("read it", 4, 2.5)
+        assert options["recorder"] is recorder and options["full_evidence"] is False
+        assert options.get("planning", False) is planning
+        assert not context_reads or len(context_reads) == len(sessions)
+        (item,) = await options["context_supplier"]()
+        assert item.data == {"state": "ready"}
+        sessions.append(item)
+        return result
+
+    monkeypatch.setattr(
+        planning_entry if planning else agent_entry, "execute_workflow", execute_workflow
+    )
+    service = Service(name="fixture")
+    result = ExecutionResult[Answer](success=True, output=Answer(count=1), device="demo")
+    async with fake_device() as phone:
+        recorder = ActionRecording(phone)
+        options = dict(tools=[count], extensions=[service], recorder=recorder)
+        operator = (
+            PlanningOperator(ScriptPlanner(), Script(), **options)
+            if planning
+            else AgentOperator(Script(), **options)
+        )
+        assert not context_reads
+        with ConfigLoader.override(config):
+            for _ in range(2):
+                returned = await operator.do(
+                    phone, "read it", output=Answer, max_steps=4, timeout=2.5
+                )
+                assert returned is result
+    assert context_reads == [service, service]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("planning", [False, True])
+async def test_stock_operator_keeps_extension_tool_order_and_exclusions(config, planning):
+    compiled = []
+    dispatched = []
+
+    def expand(bound):
+        compiled.append(bound.__self__)
+
+        async def read_status() -> str:
+            return await bound()
+
+        return (read_status,)
+
+    class Service(Extension):
+        @function
+        async def ping(self) -> None:
+            pass
+
+        @function(to_atomic=expand)
+        async def status(self) -> str:
+            dispatched.append(self)
+            return "ready"
+
+        @function
+        async def excluded(self) -> None:
+            pass
+
+    class Selector(Script):
+        async def select(self, ctx, device, memory, registry):
+            assert [name for name in registry.by_name if name.startswith("fixture__")] == [
+                "fixture__ping",
+                "fixture__read_status",
+            ]
+            return await super().select(ctx, device, memory, registry)
+
+    config.tools.exclude = ["fixture.excluded"]
+    service = Service(name="fixture")
+    selector = Selector(
+        ("fixture__read_status", {}),
+        ("complete", {"success": True, "message": "done"}),
+    )
+    operator = (
+        PlanningOperator(ScriptPlanner(), selector, extensions=(service,), record=False)
+        if planning
+        else AgentOperator(selector, extensions=(service,), record=False)
+    )
+    with ConfigLoader.override(config):
+        async with fake_device() as phone:
+            result = await operator.do(phone, "Read the status", max_steps=5)
+    assert result.success
+    assert compiled == dispatched == [service]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("planning", [False, True])
 async def test_execute_maps_result_and_exports_recorded_actions(config, planning):
     selector = Script(
-        ("input_text", {"text": "sample text"}),
+        ("type", {"text": "sample text"}),
         (
             "complete",
             {"success": True, "message": "done", **({} if planning else {"output": {"count": 1}})},
         ),
     )
     operator = PlanningOperator(ScriptPlanner(), selector) if planning else AgentOperator(selector)
-    phone = Phone()
+    driver = FakeDriver()
     with ConfigLoader.override(config):
-        result = await operator.execute(phone, "type some sample text", output=Answer)
+        async with fake_device(driver=driver) as phone:
+            result = await operator.do(phone, "type some sample text", output=Answer)
     assert result.success and result.answer == "done"
     assert result.steps == (4 if planning else 2) and result.output == Answer(count=1)
-    assert phone.inputs == ["sample text"]
+    assert [call[0] for call in driver.calls if call[0] == "input_text"] == ["input_text"]
     folder = Path(result.trajectory_path)
     manifest = json.loads((folder / "run.json").read_text())
     assert manifest["status"] == "succeeded" and manifest["kind"] == "agent"
     assert {path.name for path in folder.iterdir()} == {"agent.json", "run.json", "steps.jsonl"}
     steps = [json.loads(line) for line in (folder / "steps.jsonl").read_text().splitlines()]
-    assert [(step["i"], step["action"], step["by"]) for step in steps] == [
-        (1, "input_text", "agent")
-    ]
+    assert [(step["i"], step["action"], step["by"]) for step in steps] == [(1, "type", "agent")]
     evidence = json.loads((folder / "agent.json").read_text())
     assert [(row["text"], row["step_ids"]) for row in evidence if row["kind"] == "plan"] == (
         [("enter text", [1])] if planning else []
     )
     assert [(row["text"], row["step_ids"]) for row in evidence if row["kind"] == "tool"] == [
-        ("input_text", [1]),
+        ("type", [1]),
         ("complete", []),
     ]
     macro_path = Path(get_macro_settings().macro_directory) / folder.name / "v1.jsonl"
-    assert [(step.i, step.action, step.args["text"]) for step in load_macro(macro_path)] == [
-        (1, "input_text", "sample text")
-    ]
+    assert [
+        (step.i, step.action.name, step.action.arguments["text"]) for step in load_macro(macro_path)
+    ] == [(1, "type", "sample text")]
 
 
 @pytest.mark.anyio
 async def test_thought_links_to_entire_batch_but_tool_entries_keep_exact_links(config):
     class Batch(Script):
         async def select(self, ctx, device, memory, registry):
-            if not device._unwrap().inputs:
+            if not (await ctx.store.get_state()).actions:
                 return Selection(
                     calls=[
-                        ToolSelection(
-                            tool_id=str(i), tool_name="input_text", tool_kwargs={"text": value}
-                        )
+                        ToolSelection(tool_id=str(i), tool_name="type", tool_kwargs={"text": value})
                         for i, value in enumerate(("first", "second"))
                     ],
                     thought="Enter both values",
                 )
             return await super().select(ctx, device, memory, registry)
 
-    phone = Phone()
+    phone = fake_device()
     with ConfigLoader.override(config):
-        result = await AgentOperator(
-            Batch(("complete", {"success": True, "message": "done"}))
-        ).execute(phone, "Type two values")
+        result = await AgentOperator(Batch(("complete", {"success": True, "message": "done"}))).do(
+            phone, "Type two values"
+        )
 
-    assert result.success and phone.inputs == ["first", "second"]
+    assert result.success
     evidence = json.loads((Path(result.trajectory_path) / "agent.json").read_text())
     assert [(entry["text"], entry["step_ids"]) for entry in evidence] == [
         ("Enter both values", [1, 2]),
-        ("input_text", [1]),
-        ("input_text", [2]),
+        ("type", [1]),
+        ("type", [2]),
         ("complete", []),
     ]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "kind", ["stealth-inner", "stealth-outer", "disabled", "config-disabled", "reused"]
-)
-async def test_caller_recorder_ownership_and_opt_out(config, tmp_path, caplog, kind):
-    from mobilerun_agents.agent.action_selector.base import screenshot_bytes
-
-    seen = []
-
-    class VisionScript(Script):
-        async def select(self, ctx, device, memory, registry):
-            state = await ctx.store.get_state()
-            seen.append(await screenshot_bytes(ctx, state.current, device))
-            return await super().select(ctx, device, memory, registry)
-
-    phone = Phone()
-    recorder = RecordingDevice(
-        StealthDevice(phone) if kind == "stealth-inner" else phone,
-        runs_dir=tmp_path / "runs",
-        capture="full",
-    )
-    device = StealthDevice(recorder) if kind == "stealth-outer" else recorder
-    selector = VisionScript(
-        ("input_text", {"text": "fixture"}),
+@pytest.mark.parametrize("kind", ["parent-veto", "disabled", "config-disabled", "reused"])
+async def test_caller_recorder_ownership_and_opt_out(config, tmp_path, kind):
+    driver = FakeDriver()
+    phone = fake_device(driver=driver)
+    recorder = ScreenRecording(phone, runs_dir=tmp_path / "runs")
+    selector = Script(
+        ("type", {"text": "fixture"}),
         ("complete", {"success": True, "message": "done"}),
     )
-    caplog.set_level(logging.DEBUG, logger="mobilerun_agents.agent.logs.console")
     if kind == "config-disabled":
         config.recording.enabled = False
-    with ConfigLoader.override(config):
-        result = await AgentOperator(
-            selector, record=False if kind == "disabled" else None
-        ).execute(device, "type")
-    assert result.success and phone.inputs == ["fixture"]
-    assert seen == [b"fake screenshot", b"fake screenshot"]
-    assert not (tmp_path / "macros").exists()
-    if kind == "reused":
-        assert recorder.run_dir is not None and result.trajectory_path == str(recorder.run_dir)
-        manifest = json.loads((recorder.run_dir / "run.json").read_text())
-        step = json.loads((recorder.run_dir / "steps.jsonl").read_text())
-        assert manifest["status"] == "running" and step["by"] == "agent"
-        assert step["before"]["app"] == step["after"]["app"] == "fixture.app"
-        assert {
-            p.relative_to(recorder.run_dir).as_posix()
-            for p in recorder.run_dir.rglob("*")
-            if p.is_file()
-        } == {
-            "agent.json",
-            "run.json",
-            "steps.jsonl",
-            "screens/1.before.json",
-            "screens/1.after.json",
-            "screens/1.before.png",
-            "screens/1.after.png",
-        }
-        await recorder.input_text("caller still recording")
-        assert recorder.step_index == 2
-    else:
-        assert result.trajectory_path is None and recorder.step_index == 0
-        assert not (tmp_path / "runs").exists()
+    async with phone, recorder:
+        with ConfigLoader.override(config), recording_scope(enabled=kind != "parent-veto"):
+            result = await AgentOperator(
+                selector, record=False if kind == "disabled" else None, recorder=recorder
+            ).do(phone, "type")
+        assert result.success
+        assert not (tmp_path / "macros").exists()
+        assert [verb for verb, _, _ in driver.calls].count("input_text") == 1
+        if kind == "reused":
+            assert result.trajectory_path == str(recorder.run_dir)
+            manifest = json.loads((recorder.run_dir / "run.json").read_text())
+            step = json.loads((recorder.run_dir / "steps.jsonl").read_text())
+            assert manifest["status"] == "running" and step["by"] == "agent"
+            assert set(step["screens"]) == {"before", "after"}
+            await phone.type("caller still recording")
+            assert recorder.step_index == 2
+        else:
+            assert result.trajectory_path is None and recorder.step_index == 0
+            assert not recorder.run_dir.exists()
 
 
 @pytest.mark.anyio
@@ -331,7 +396,7 @@ async def test_owned_recording_finalizes_without_macro_on_unsuccessful_exit(
 
     class Selector(Script):
         async def select(self, ctx, device, memory, registry):
-            if phone.inputs:
+            if any(call[0] == "input_text" for call in driver.calls):
                 acted.set()
                 if exit_kind == "error":
                     raise RuntimeError("fixture failure")
@@ -339,13 +404,14 @@ async def test_owned_recording_finalizes_without_macro_on_unsuccessful_exit(
                     await asyncio.Future()
             return await super().select(ctx, device, memory, registry)
 
-    phone = Phone()
+    driver = FakeDriver()
+    phone = fake_device(driver=driver)
     selector = Selector(
-        ("input_text", {"text": "fixture"}),
+        ("type", {"text": "fixture"}),
         ("complete", {"success": False, "message": "not done"}),
     )
     with ConfigLoader.override(config):
-        task = asyncio.create_task(AgentOperator(selector).execute(phone, "type"))
+        task = asyncio.create_task(AgentOperator(selector).do(phone, "type"))
         await asyncio.wait_for(acted.wait(), 5)
         if exit_kind == "cancel":
             task.cancel()
@@ -417,7 +483,7 @@ async def test_operator_memory_blocks_are_available_to_each_agent(config, monkey
     )
     try:
         with ConfigLoader.override(config):
-            assert (await operator.execute(Phone(), "read count")).success
+            assert (await operator.do(fake_device(), "read count")).success
     finally:
         block_registry._installed.cache_clear()
     if planning:
@@ -431,9 +497,7 @@ async def test_operator_memory_blocks_are_available_to_each_agent(config, monkey
 
 @pytest.mark.anyio
 async def test_planning_rejects_invalid_child_memory_before_device_observation(config):
-    class UnusedPhone(Phone):
-        async def refresh(self):
-            pytest.fail("the device must not be observed with invalid memory")
+    provider = ScriptedStateProvider(AssertionError("must not observe with invalid memory"))
 
     config.memory.executor.blocks = ["local"]
     # Returning a wrong name can only be detected by actually building the block.
@@ -443,7 +507,8 @@ async def test_planning_rejects_invalid_child_memory_before_device_observation(c
         ScriptPlanner(), Script(), memory_blocks={"local": lambda _: GoalBlock()}
     )
     with ConfigLoader.override(config), pytest.raises(ValueError, match=r"'local'.*'goal'"):
-        await operator.execute(UnusedPhone(), "read count")
+        await operator.do(fake_device(state_provider=provider), "read count")
+    assert provider.calls == []
 
 
 @pytest.mark.anyio
@@ -461,7 +526,7 @@ async def test_typed_planning_uses_untyped_decision_executor_completion(config):
             index = next(
                 i
                 for i, option in enumerate(request.options)
-                if option.action.name == "complete" and option.action.parameters["success"]
+                if option.action.name == "complete" and option.action.arguments["success"]
             )
             return Decision(option_index=index)
 
@@ -482,8 +547,8 @@ async def test_typed_planning_uses_untyped_decision_executor_completion(config):
         TypedAgent(("complete", {"success": True, "message": "done", "output": {"count": 2}}))
     )
     with ConfigLoader.override(config):
-        result = await planner.execute(Phone(), "read count", output=Answer)
-        agent_result = await agent.execute(Phone(), "read count", output=Answer)
+        result = await planner.do(fake_device(), "read count", output=Answer)
+        agent_result = await agent.do(fake_device(), "read count", output=Answer)
     assert result.success and result.steps == 3 and result.output == Answer(count=1)
     assert agent_result.success and agent_result.output == Answer(count=2)
 
@@ -492,8 +557,6 @@ async def test_typed_planning_uses_untyped_decision_executor_completion(config):
 async def test_sensitive_tool_arg_is_masked_in_logs_events_and_recording(
     config, caplog, monkeypatch
 ):
-    from mobilerun.core.devices import Device
-
     marker = "fixture-sensitive-text"
     logger = logging.getLogger("fixture.sensitive_tool")
     caplog.set_level(logging.INFO, logger=logger.name)
@@ -509,11 +572,11 @@ async def test_sensitive_tool_arg_is_masked_in_logs_events_and_recording(
     monkeypatch.setattr(consumers.ConsoleLog, "event", capture_event)
 
     @tool(sensitive_parameters=frozenset({"text"}))
-    async def record_sensitive(text: str, phone: Device) -> str:
+    async def record_sensitive(text: str, phone: AsyncDevice) -> str:
         """Receive a sensitive fixture value."""
         captured.append(text)
         logger.info("Inside declared tool: %s", text)
-        await phone.input_text(text)
+        await phone.type(text)
         return f"received {text}"
 
     class SensitiveScript(Script):
@@ -526,30 +589,31 @@ async def test_sensitive_tool_arg_is_masked_in_logs_events_and_recording(
         ("record_sensitive", {"text": marker}),
         ("complete", {"success": True, "message": f"received {marker}"}),
     )
-    phone = Phone()
+    phone = fake_device()
     with ConfigLoader.override(config):
-        result = await AgentOperator(selector, [record_sensitive]).execute(phone, "record it")
-    assert result.success and result.answer == f"received {marker}"
-    assert captured == phone.inputs == [marker]
+        result = await AgentOperator(selector, [record_sensitive]).do(phone, "record it")
+    assert result.success and marker not in result.answer
+    assert captured == [marker]
     assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [
         "Inside declared tool: ***"
     ]
-    action = next(event for event in acted if event.action.call.tool_name == "record_sensitive")
-    assert action.action.call.tool_kwargs == {"text": "***"}
+    action = next(event for event in acted if event.action.action.name == "record_sensitive")
+    assert action.action.action.arguments == {"text": "***"}
     assert marker not in action.model_dump_json() and action.step_ids == [1]
     folder = Path(result.trajectory_path)
     evidence = (folder / "agent.json").read_text()
     steps = (folder / "steps.jsonl").read_text()
     assert marker not in evidence and marker not in steps
-    assert {"kind": "tool", "text": "record_sensitive", "step_ids": [1]} in json.loads(evidence)
+    assert [entry["step_ids"] for entry in json.loads(evidence) if entry["kind"] == "tool"] == [
+        [1],
+        [],
+    ]
     [row] = [json.loads(line) for line in steps.splitlines()]
     assert row["i"] == 1 and row["args"]["text"] == "***"
 
 
 @pytest.mark.anyio
 async def test_reused_sensitive_argument_is_not_saved_to_steps_or_macro(config):
-    from mobilerun.core.devices import Device
-
     marker = "fixture-sensitive-reuse"
     remembered: list[str] = []
 
@@ -559,65 +623,77 @@ async def test_reused_sensitive_argument_is_not_saved_to_steps_or_macro(config):
         remembered.append(value)
 
     @tool
-    async def type_remembered(phone: Device) -> None:
+    async def type_remembered(phone: AsyncDevice) -> None:
         """Type the stored fixture value without model-supplied arguments."""
-        await phone.input_text(remembered[0])
-        await phone.input_text("ordinary")
+        await phone.type(remembered[0])
+        await phone.type("ordinary")
 
     selector = Script(
         ("protect", {"value": marker}),
         ("type_remembered", {}),
         ("complete", {"success": True, "message": "done"}),
     )
-    phone = Phone()
+    phone = fake_device()
     with ConfigLoader.override(config):
-        result = await AgentOperator(selector, [protect, type_remembered]).execute(
-            phone, "enter text"
-        )
-    assert result.success and phone.inputs == [marker, "ordinary"]
+        result = await AgentOperator(selector, [protect, type_remembered]).do(phone, "enter text")
+    assert result.success
     folder = Path(result.trajectory_path)
     steps = (folder / "steps.jsonl").read_text()
     macro = Path(get_macro_settings().macro_directory) / folder.name / "v1.jsonl"
     assert [json.loads(line)["args"]["text"] for line in steps.splitlines()] == ["***", "ordinary"]
-    assert [step.args["text"] for step in load_macro(macro)] == ["ordinary"]
+    assert [step.action.arguments["text"] for step in load_macro(macro)] == ["ordinary"]
 
 
 @pytest.mark.anyio
-async def test_custom_verification_tool_redacts_agent_evidence_and_completion_log(config, caplog):
-    from mobilerun.core.devices import Device
-    from mobilerun.core.extensions import action
+async def test_custom_verification_tool_rejects_nested_read_without_leaking_code(config, caplog):
     from mobilerun.core.mailbox import Mailbox
+
+    attempted = []
+    reads = []
 
     class Mail(Mailbox):
         address = None
 
-        @action
+        @function
         async def wait_for_code(self) -> str:
             """Return the synthetic code."""
+            reads.append(True)
             return "314159"
 
+    mail = Mail()
+
     @tool
-    async def read_mail(phone: Device) -> str:
+    async def read_mail() -> str:
         """Read a code directly from the mailbox extension."""
-        return await phone.extensions["email"].wait_for_code()
+        attempted.append(True)
+        return await mail.wait_for_code()
 
     class Selector(Script):
         async def select(self, ctx, device, memory, registry):
-            selection = await super().select(ctx, device, memory, registry)
-            return Selection(calls=selection.calls, thought="Code was 314-159")
+            actions = (await ctx.store.get_state()).actions
+            if actions:
+                [action] = actions
+                assert action.action.name == "read_mail" and not action.ok
+                assert all(
+                    "314159" not in (message.content or "")
+                    for message in await read_memory(memory, ctx)
+                )
+            return await super().select(ctx, device, memory, registry)
 
-    phone = Phone()
-    mail = await Mail().bind(phone)
-    try:
-        caplog.set_level(logging.INFO, logger="mobilerun_agents.agent.logs.console")
-        selector = Selector(
-            ("read_mail", {}), ("complete", {"success": True, "message": "Code: 314-159"})
+    phone = fake_device()
+    caplog.set_level(logging.INFO, logger="mobilerun_agents.agent.logs.console")
+    selector = Selector(
+        ("read_mail", {}),
+        ("complete", {"success": False, "message": "Could not read the verification code."}),
+    )
+    with ConfigLoader.override(config):
+        result = await AgentOperator(selector, [read_mail], extensions=[mail]).do(
+            phone, "Read inbox"
         )
-        with ConfigLoader.override(config):
-            result = await AgentOperator(selector, [read_mail]).execute(phone, "Read inbox")
-    finally:
-        await mail.unbind()
-    assert result.answer == "Code: 314-159"
+    assert attempted == [True] and not reads
+    assert not result.success
+    public = result.model_dump_json()
+    assert "314159" not in public and "314-159" not in public
     evidence = (Path(result.trajectory_path) / "agent.json").read_text()
     assert "314-159" not in evidence and "314159" not in evidence
     assert "314-159" not in caplog.text and "314159" not in caplog.text
@@ -630,7 +706,6 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
     config, caplog, kind, alias
 ):
     from llama_index.core.llms import ChatMessage, ChatResponse
-    from mobilerun.core.extensions import action
     from mobilerun.core.mailbox import Mailbox
     from mobilerun.core.phone_number import PhoneNumber
     from mobilerun_sdk.types.numbers.message_list_response import Item
@@ -643,7 +718,7 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
     class Mail(Mailbox):
         address = None
 
-        @action
+        @function
         async def wait_for_code(self) -> str:
             """Read the fixture verification code."""
             return secret
@@ -658,7 +733,7 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
         async def send(self, to, text):
             raise AssertionError("no SMS should be sent")
 
-        @action
+        @function
         async def messages(self) -> list[Item]:
             """Read the fixture SMS."""
             return [
@@ -681,7 +756,7 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
                 case 1:
                     text = f'<invoke name="{tool_name}"></invoke>'
                 case 2:
-                    text = f'<invoke name="input_text"><parameter name="text">{code}</parameter></invoke>'
+                    text = f'<invoke name="type"><parameter name="text">{code}</parameter></invoke>'
                 case _:
                     text = (
                         '<invoke name="complete"><parameter name="success">true</parameter>'
@@ -693,8 +768,7 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
                 )
             )
 
-    phone = Phone()
-    phone.state._resolved_provider.requires_coordinate_tools = False
+    phone = fake_device()
     extension, tool_name = (
         (Mail(), "email__wait_for_code") if kind == "mailbox" else (Number(), "sms__messages")
     )
@@ -703,15 +777,25 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
         tool_name = f"{extension.name}__{tool_name.split('__', 1)[1]}"
     caplog.set_level("DEBUG", logger="mobilerun_agents.agent.logs.console")
     model = Model(vision="off")
-    await extension.bind(phone)
-    try:
-        with ConfigLoader.override(config):
-            result = await AgentOperator(model).execute(phone, "Read a message")
-    finally:
-        await extension.unbind()
-    assert result.success and len(model.requests) == 3 and phone.inputs == [code]
-    assert result.answer == f"Code: {code}"
-    assert any(secret in (message.content or "") for message in model.requests[1])
+    with ConfigLoader.override(config):
+        result = await AgentOperator(model, extensions=[extension]).do(phone, "Read a message")
+    assert result.success and len(model.requests) == 3
+    assert code not in result.answer
+    [feedback] = [
+        content.removeprefix("Verification codes: ").split(", ")
+        for message in model.requests[1]
+        if (content := message.content or "").startswith("Verification codes: ")
+    ]
+    assert code in feedback and all(candidate.isdecimal() for candidate in feedback)
+    assert all(
+        code not in (message.content or "") for index in (0, 2) for message in model.requests[index]
+    )
+    if kind == "sms":
+        assert all(
+            secret not in (message.content or "")
+            for request in model.requests
+            for message in request
+        )
     folder = Path(result.trajectory_path)
     evidence = (folder / "agent.json").read_text()
     assert code not in evidence and not (folder / "memory").exists()
@@ -724,59 +808,49 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
 @pytest.mark.anyio
 @pytest.mark.parametrize("planning", [False, True])
 async def test_screens_remain_live_without_saving_pngs(config, planning):
-    from mobilerun.core.devices import Device
-
-    from mobilerun_agents.agent.action_selector.base import screenshot_bytes
+    driver = FakeDriver()
+    finish = ("complete", {"success": True, "message": "done"})
+    seen = []
 
     @tool(sensitive_parameters=frozenset({"value"}))
-    async def type_private(value: str, phone: Device) -> None:
-        """Accept a private value."""
-        await phone.input_text(value)
-
-    class RetainingPhone(Phone):
-        async def screenshot(self, hide_overlay=True):
-            return self.inputs[-1].encode() if self.inputs else b"empty screenshot"
-
-    seen = []
+    async def protect(value: str) -> None:
+        """Accept a private fixture value."""
 
     class VisionScript(Script):
         async def select(self, ctx, device, memory, registry):
-            state = await ctx.store.get_state()
-            seen.append(await screenshot_bytes(ctx, state.current, device))
+            snapshot = (await ctx.store.get_state()).current
+            _, live = await registry.screen.with_image(snapshot)
+            seen.append(live.screenshot if live is not None else None)
             return await super().select(ctx, device, memory, registry)
 
-    phone = RetainingPhone()
-    finish = ("complete", {"success": True, "message": "done"})
-    first = VisionScript(("type_private", {"value": "fixture-sensitive-vision"}), finish)
-    with ConfigLoader.override(config):
-        sensitive = await AgentOperator(first, [type_private]).execute(phone, "first run")
-        selector = VisionScript(finish)
-        later_operator = (
-            PlanningOperator(ScriptPlanner(), selector) if planning else AgentOperator(selector)
-        )
-        later = await later_operator.execute(phone, "later run")
-        clean = await AgentOperator(VisionScript(finish)).execute(RetainingPhone(), "fresh device")
+    async with fake_device(driver=driver) as phone:
+        with ConfigLoader.override(config):
+            first = VisionScript(("protect", {"value": "fixture-sensitive-vision"}), finish)
+            sensitive = await AgentOperator(first, tools=[protect]).do(phone, "first run")
+            selector = VisionScript(finish)
+            later_operator = (
+                PlanningOperator(ScriptPlanner(), selector) if planning else AgentOperator(selector)
+            )
+            later = await later_operator.do(phone, "later run")
+    async with fake_device() as fresh:
+        with ConfigLoader.override(config):
+            clean = await AgentOperator(VisionScript(finish)).do(fresh, "fresh device")
     assert sensitive.success and later.success and clean.success
-    assert seen == [
-        b"empty screenshot",
-        b"fixture-sensitive-vision",
-        b"fixture-sensitive-vision",
-        b"empty screenshot",
-    ]
+    assert len(seen) == 4 and all(
+        image and image.startswith(b"\x89PNG\r\n\x1a\n") for image in seen
+    )
     for run in (sensitive, later, clean):
         assert not list(Path(run.trajectory_path).rglob("*.png"))
 
 
 @pytest.mark.anyio
 async def test_cancelled_batch_keeps_evidence_for_completed_call(config):
-    from mobilerun.core.devices import Device
-
     entered = asyncio.Event()
 
     @tool
-    async def write_first(phone: Device) -> None:
+    async def write_first(phone: AsyncDevice) -> None:
         """Write the first value."""
-        await phone.input_text("first")
+        await phone.type("first")
 
     @tool
     async def stall() -> None:
@@ -794,15 +868,17 @@ async def test_cancelled_batch_keeps_evidence_for_completed_call(config):
             )
 
     config.agent.parallel_tools = True
-    recorder = RecordingDevice(Phone(), capture="actions")
-    with ConfigLoader.override(config):
-        task = asyncio.create_task(
-            AgentOperator(Batch(), [write_first, stall]).execute(recorder, "test")
-        )
-        await asyncio.wait_for(entered.wait(), 5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    phone = fake_device()
+    recorder = ActionRecording(phone)
+    async with phone, recorder:
+        with ConfigLoader.override(config):
+            task = asyncio.create_task(
+                AgentOperator(Batch(), [write_first, stall], recorder=recorder).do(phone, "test")
+            )
+            await asyncio.wait_for(entered.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
     assert recorder.step_index == 1
     entries = json.loads((recorder.run_dir / "agent.json").read_text())
     assert [entry for entry in entries if entry["kind"] == "tool"] == [
@@ -812,25 +888,24 @@ async def test_cancelled_batch_keeps_evidence_for_completed_call(config):
 
 @pytest.mark.anyio
 async def test_overlapping_agents_link_only_their_own_tool_rows(config):
-    from mobilerun.core.devices import Device, RecordingDevice
-
-    recorder = RecordingDevice(Phone(), capture="actions")
+    phone = fake_device()
+    recorder = ActionRecording(phone)
     started = asyncio.Event()
     release = asyncio.Event()
     second_selected = asyncio.Event()
 
     @tool
-    async def first(phone: Device) -> None:
+    async def first(phone: AsyncDevice) -> None:
         """Write two values with an intervening pause."""
-        await phone.input_text("first-start")
+        await phone.type("first-start")
         started.set()
         await release.wait()
-        await phone.input_text("first-end")
+        await phone.type("first-end")
 
     @tool
-    async def second(phone: Device) -> None:
+    async def second(phone: AsyncDevice) -> None:
         """Write a single value."""
-        await phone.input_text("second")
+        await phone.type("second")
 
     class Second(Script):
         async def select(self, ctx, device, memory, registry):
@@ -839,20 +914,25 @@ async def test_overlapping_agents_link_only_their_own_tool_rows(config):
             return selection
 
     finish = ("complete", {"success": True, "message": "done"})
-    with ConfigLoader.override(config):
-        a = asyncio.create_task(
-            AgentOperator(Script(("first", {}), finish), [first]).execute(recorder, "first")
-        )
-        await asyncio.wait_for(started.wait(), 5)
-        b = asyncio.create_task(
-            AgentOperator(Second(("second", {}), finish), [second]).execute(recorder, "second")
-        )
-        try:
-            await asyncio.wait_for(second_selected.wait(), 5)
-            right = await asyncio.wait_for(b, 5)
-        finally:
-            release.set()
-            left = await a
+    async with phone, recorder:
+        with ConfigLoader.override(config):
+            a = asyncio.create_task(
+                AgentOperator(Script(("first", {}), finish), [first], recorder=recorder).do(
+                    phone, "first"
+                )
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            b = asyncio.create_task(
+                AgentOperator(Second(("second", {}), finish), [second], recorder=recorder).do(
+                    phone, "second"
+                )
+            )
+            try:
+                await asyncio.wait_for(second_selected.wait(), 5)
+                right = await asyncio.wait_for(b, 5)
+            finally:
+                release.set()
+                left = await a
     assert left.success and right.success
     entries = json.loads((recorder.run_dir / "agent.json").read_text())
     assert {
@@ -865,32 +945,34 @@ async def test_overlapping_agents_link_only_their_own_tool_rows(config):
 @pytest.mark.anyio
 @pytest.mark.parametrize("child_task", [False, True])
 async def test_agent_links_only_rows_committed_in_the_tool_task(config, child_task):
-    from mobilerun.core.devices import Device, RecordingDevice
-
-    recorder = RecordingDevice(Phone(), capture="actions")
+    phone = fake_device()
+    recorder = ActionRecording(phone)
     started = asyncio.Event()
     release = asyncio.Event()
 
     @tool
-    async def write_twice(phone: Device) -> None:
+    async def write_twice(phone: AsyncDevice) -> None:
         """Write around a concurrent host action."""
-        await phone.input_text("first")
+        await phone.type("first")
         started.set()
         await release.wait()
         if child_task:
-            await asyncio.create_task(phone.input_text("last"))
+            await asyncio.create_task(phone.type("last"))
         else:
-            await phone.input_text("last")
+            await phone.type("last")
 
     selector = Script(("write_twice", {}), ("complete", {"success": True, "message": "done"}))
-    with ConfigLoader.override(config):
-        task = asyncio.create_task(AgentOperator(selector, [write_twice]).execute(recorder, "test"))
-        try:
-            await asyncio.wait_for(started.wait(), 5)
-            await recorder.input_text("host")
-        finally:
-            release.set()
-            result = await task
+    async with phone, recorder:
+        with ConfigLoader.override(config):
+            task = asyncio.create_task(
+                AgentOperator(selector, [write_twice], recorder=recorder).do(phone, "test")
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                await phone.type("host")
+            finally:
+                release.set()
+                result = await task
     assert result.success
     rows = [
         json.loads(line) for line in (recorder.run_dir / "steps.jsonl").read_text().splitlines()
@@ -910,16 +992,16 @@ async def test_operator_links_memory_in_agent_json_at_any_log_level(config, capl
 
     class MemorySelector(Script):
         async def select(self, ctx, device, memory, registry):
-            if not device._unwrap().inputs:
+            if not (await ctx.store.get_state()).actions:
                 report_memory(ctx, memory, await read_memory(memory, ctx))
             return await super().select(ctx, device, memory, registry)
 
     caplog.set_level(level, logger="mobilerun_agents.agent.logs.console")
     selector = MemorySelector(
-        ("input_text", {"text": "fixture"}), ("complete", {"success": True, "message": "done"})
+        ("type", {"text": "fixture"}), ("complete", {"success": True, "message": "done"})
     )
     with ConfigLoader.override(config):
-        result = await AgentOperator(selector).execute(Phone(), "goal")
+        result = await AgentOperator(selector).do(fake_device(), "goal")
     folder = Path(result.trajectory_path)
     entries = json.loads((folder / "agent.json").read_text())
     [memory] = [entry for entry in entries if entry["kind"] == "memory"]
@@ -945,20 +1027,23 @@ async def test_reused_tainted_recorder_omits_first_thought(config, caplog):
                 thought=f"Visible text is {marker}",
             )
 
-    recorder = RecordingDevice(Phone(), capture="actions")
-    recorder._extension_state.sensitive_ui = True
+    phone = fake_device()
+    recorder = ActionRecording(phone)
+    recorder.redactor.remember_sensitive(marker)
+    recorder.redactor.mark_sensitive()
     caplog.set_level(logging.DEBUG, logger="mobilerun_agents.agent.logs.console")
-    with ConfigLoader.override(config):
-        result = await AgentOperator(Selector()).execute(recorder, "Read the screen")
-    assert result.answer == marker
+    async with phone, recorder:
+        with ConfigLoader.override(config):
+            result = await AgentOperator(Selector(), recorder=recorder).do(phone, "Read the screen")
+    assert marker not in result.answer
     entries = json.loads((recorder.run_dir / "agent.json").read_text())
     [thought] = [entry["text"] for entry in entries if entry["kind"] == "thought"]
-    assert thought == "[omitted]" and marker not in caplog.text
+    assert marker not in thought and marker not in caplog.text
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("planning", [False, True])
-async def test_execution_result_keeps_raw_values_in_typed_output(config, planning):
+async def test_execution_result_redacts_sensitive_values_in_typed_output(config, planning):
     marker = "fixture-sensitive-output"
 
     class TypedOutput(BaseModel):
@@ -988,9 +1073,9 @@ async def test_execution_result_keeps_raw_values_in_typed_output(config, plannin
         else AgentOperator(selector, [protect])
     )
     with ConfigLoader.override(config):
-        result = await operator.execute(Phone(), "receive the value", output=TypedOutput)
-    assert result.success and result.answer == message
-    assert result.output == TypedOutput(details={"text": [marker, "ordinary"]})
+        result = await operator.do(fake_device(), "receive the value", output=TypedOutput)
+    assert result.success and marker not in result.answer
+    assert result.output is not None and marker not in result.output.model_dump_json()
 
 
 @pytest.mark.anyio
@@ -1004,7 +1089,7 @@ async def test_absent_completion_message_only_gets_a_display_default(
     selector = Script(("complete", {"success": success, "message": None}))
     caplog.set_level("INFO", logger="mobilerun_agents.agent.logs.console")
     with ConfigLoader.override(config):
-        result = await AgentOperator(selector).execute(Phone(), "do the task")
+        result = await AgentOperator(selector).do(fake_device(), "do the task")
     assert result.answer == expected and result.success is success
     assert any(expected in message for message in caplog.messages)
     source = (Path(result.trajectory_path) / "agent.json").read_text()
@@ -1038,7 +1123,7 @@ async def test_subgoal_display_default_does_not_replace_raw_message(config, capl
     try:
         with ConfigLoader.override(config):
             task = asyncio.create_task(
-                PlanningOperator(planner, selector).execute(Phone(), "do the task")
+                PlanningOperator(planner, selector).do(fake_device(), "do the task")
             )
             try:
                 await asyncio.wait_for(replanning.wait(), timeout=5)
@@ -1056,31 +1141,32 @@ async def test_subgoal_display_default_does_not_replace_raw_message(config, capl
 
 @pytest.mark.anyio
 async def test_vault_action_exports_reference_without_fetching_value_into_state(config):
-    class EditablePhone(Phone):
-        async def refresh(self):
-            return UIState([], "", "", {"focusedElement": {"text": ""}, "isEditable": True}, 0, 0)
-
     marker = "vault-fixture-credential"
-    phone = EditablePhone()
-    credentials = await DictCredentials({"app": {"sample": {"password": marker}}}).bind(phone)
+    driver = FakeDriver()
     selector = Script(
-        ("vault__type_field", {"package": "app", "name": "sample", "field": "password"}),
+        ("vault__type_secret_sample", {}),
         ("complete", {"success": True, "message": "Entered saved password"}),
     )
-    try:
+    async with fake_device(driver=driver) as phone:
+        credentials = DictCredentials({"app": {"sample": {"password": marker}}}, device=phone)
         with ConfigLoader.override(config):
-            result = await AgentOperator(selector).execute(phone, "enter the saved password")
-    finally:
-        await credentials.unbind()
-    assert phone.inputs == [marker]
+            result = await AgentOperator(selector, extensions=[credentials]).do(
+                phone, "enter the saved password"
+            )
     assert result.success
+    assert [verb for verb, _, _ in driver.calls].count("input_text") == 1
     folder = Path(result.trajectory_path)
+    steps = (folder / "steps.jsonl").read_text()
+    [row] = map(json.loads, steps.splitlines())
+    assert row["ok"] and row["error"] is None
+    assert row["args"] == {"name": "vault.type_secret", "arguments": {"name": "sample"}}
+    assert marker not in steps
     assert marker not in (folder / "agent.json").read_text()
     macro_path = Path(get_macro_settings().macro_directory) / folder.name / "v1.jsonl"
     macro = load_macro(macro_path)
     assert marker not in macro_path.read_text()
-    assert [(step.action, step.args["name"]) for step in macro] == [
-        ("extension_call", "vault.type_field")
+    assert [(step.action.name, step.action.arguments["name"]) for step in macro] == [
+        ("extension_call", "vault.type_secret")
     ]
 
 
@@ -1103,7 +1189,7 @@ async def test_abnormal_planning_finish_reports_shared_step_count(config, monkey
         ConfigLoader.override(config),
         pytest.raises(RuntimeError, match="fixture executor failure"),
     ):
-        await PlanningOperator(ScriptPlanner(), FailingSelector()).execute(Phone(), "goal")
+        await PlanningOperator(ScriptPlanner(), FailingSelector()).do(fake_device(), "goal")
     assert finished == [1]
 
 
@@ -1123,7 +1209,7 @@ async def test_cancellation_during_second_planner_turn_reports_three_steps(confi
     selector = Script(("complete", {"success": True, "message": "done"}))
     with ConfigLoader.override(config):
         run = asyncio.create_task(
-            PlanningOperator(BlockingPlanner(), selector).execute(Phone(), "goal")
+            PlanningOperator(BlockingPlanner(), selector).do(fake_device(), "goal")
         )
         try:
             await asyncio.wait_for(second_turn.wait(), 5)
@@ -1175,35 +1261,73 @@ async def test_typed_output_preserves_validated_json(config, planning, raw, expe
     selector = Script(("complete", {"success": True, "message": "done", "output": raw}))
     operator = PlanningOperator(Planner(), selector) if planning else AgentOperator(selector)
     with ConfigLoader.override(config):
-        result = await operator.execute(Phone(), "read order", output=type(expected))
+        result = await operator.do(fake_device(), "read order", output=type(expected))
 
     assert result.success and result.output == expected
 
 
 @pytest.mark.anyio
-async def test_invalid_public_output_warns_without_values(config, caplog):
+@pytest.mark.parametrize("payload", [None, {"count": "fixture-value"}])
+async def test_missing_or_invalid_public_output_fails_without_values(config, caplog, payload):
     class InvalidOutputWorkflow(Workflow):
         @step
         async def finish(self, ctx: Context, ev: StartEvent) -> StopEvent:
-            outcome = Outcome(success=True, reason="complete", output={"count": "fixture-value"})
-            ctx.write_event_to_stream(Finished(outcome=outcome, steps=1))
+            outcome = Outcome(
+                status=TerminalStatus(success=True, reason="complete"),
+                output=payload,
+            )
+            ctx.write_event_to_stream(Finished(steps=1))
             return StopEvent(result=outcome)
 
-    phone = Phone()
-    result = await consumers._consume(
-        config,
-        InvalidOutputWorkflow(),
-        None,
-        phone,
-        "read",
-        Answer,
-        1,
-        ToolRegistry(phone),
-    )
-    assert result.success and result.output is None
+    async with fake_device() as phone:
+        result = await consumers.execute_workflow(
+            InvalidOutputWorkflow,
+            config,
+            phone,
+            "read",
+            (),
+            Answer,
+            1,
+            5,
+            memory_factory=lambda: RunMemory.for_executor(config, "android"),
+            record=False,
+        )
+    assert not result.success and result.output is None
+    assert "fixture-value" not in result.answer
     assert [
         record.getMessage() for record in caplog.records if record.name == consumers.__name__
-    ] == ["Typed output omitted: output did not match the schema"]
+    ] == [result.answer]
+
+
+@pytest.mark.anyio
+async def test_completion_validates_before_masking_and_rejects_masked_invalid_output(
+    config, caplog
+):
+    from typing import Literal
+
+    from mobilerun.utils.redaction import Redactor
+
+    class PrivateAnswer(BaseModel):
+        state: Literal["fixture-private-state"]
+
+    selector = Script(
+        (
+            "complete",
+            {"success": True, "message": "done", "output": {"state": "fixture-private-state"}},
+        )
+    )
+    redactor = Redactor()
+    redactor.remember_sensitive("fixture-private-state")
+    with ConfigLoader.override(config):
+        result = await AgentOperator(selector).do(
+            fake_device(), "read", output=PrivateAnswer, redactor=redactor
+        )
+
+    assert not result.success and result.output is None and result.steps == 1
+    assert [r.getMessage() for r in caplog.records if r.name == consumers.__name__] == [
+        result.answer
+    ]
+    assert "fixture-private-state" not in caplog.text
 
 
 @pytest.mark.anyio
@@ -1219,7 +1343,7 @@ async def test_public_output_does_not_require_contextual_serialization(config, c
 
     selector = Script(("complete", {"success": True, "message": "done", "output": {}}))
     with ConfigLoader.override(config):
-        result = await AgentOperator(selector).execute(Phone(), "read", output=ContextualOutput)
+        result = await AgentOperator(selector).do(fake_device(), "read", output=ContextualOutput)
 
     assert result.success and result.output == ContextualOutput(text=marker)
     assert not [r for r in caplog.records if r.name == consumers.__name__]
@@ -1236,7 +1360,7 @@ async def test_run_memory_closes_after_workflow(
     operations = []
     used = []
     closed = []
-    original_close = _RunMemory.aclose
+    original_close = RunMemory.aclose
 
     async def close(memory):
         operations.append("close")
@@ -1274,10 +1398,10 @@ async def test_run_memory_closes_after_workflow(
             await stop(memory)
             return Finish(True, "done")
 
-    monkeypatch.setattr(_RunMemory, "aclose", close)
+    monkeypatch.setattr(RunMemory, "aclose", close)
     operator = PlanningOperator(Planner(), Selector()) if planning else AgentOperator(Selector())
     with ConfigLoader.override(config):
-        run = asyncio.create_task(operator.execute(Phone(), "goal"))
+        run = asyncio.create_task(operator.do(fake_device(), "goal"))
         await asyncio.wait_for(started.wait(), 5)
         if exit_kind == "cancellation":
             run.cancel()

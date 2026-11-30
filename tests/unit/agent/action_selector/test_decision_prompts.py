@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from jinja2 import StrictUndefined, UndefinedError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
+from mobilerun_core import Action
 
 from mobilerun_agents.agent.action_selector import DecisionSelector
 from mobilerun_agents.agent.action_selector.decision_model.base import (
@@ -12,11 +13,15 @@ from mobilerun_agents.agent.action_selector.decision_model.base import (
     DecisionInput,
 )
 from mobilerun_agents.agent.action_selector.decision_model.typesafe import TypeSafeDecisionModel
-from mobilerun_agents.agent.action_selector.llm.parsing import ToolCall
-from mobilerun_agents.agent.memory.blocks.subgoals import LastSubgoalBlock
-from mobilerun_agents.agent.workflows.core.state import JevAbstention, PlanningState, SubgoalResult
+from mobilerun_agents.agent.memory.blocks.last_subgoal import LastSubgoalBlock
+from mobilerun_agents.agent.workflows.core.state import (
+    JevAbstention,
+    PlanningState,
+    SubgoalResult,
+    TerminalStatus,
+)
 from mobilerun_agents.config.prompts import render_prompt
-from mobilerun_agents.config.user_config import DecisionConfig
+from mobilerun_agents.config.user_config import AgentConfig, DecisionConfig
 
 
 def test_decision_defaults():
@@ -120,16 +125,18 @@ async def test_planner_turn_explains_jev_abstention(
             results=[
                 SubgoalResult(
                     subgoal="Search for the book",
-                    success=False,
-                    message="Unfinished: no action was taken.",
-                    reason="abstained",
-                    jev_abstention=JevAbstention(
-                        choice=choice,
-                        confidence=confidence,
-                        target_confidence=target_confidence,
-                        cutoff=0.6,
-                        thought="I don't have a browser",
-                        choices="2 · tap 1, start_app 1 · +abstain",
+                    status=TerminalStatus(
+                        success=False,
+                        message="Unfinished: no action was taken.",
+                        reason="abstained",
+                        jev_abstention=JevAbstention(
+                            choice=choice,
+                            confidence=confidence,
+                            target_confidence=target_confidence,
+                            cutoff=0.6,
+                            thought="I don't have a browser",
+                            choices="2 · tap 1, start_app 1 · +abstain",
+                        ),
                     ),
                 )
             ],
@@ -152,10 +159,10 @@ async def test_planner_turn_explains_jev_abstention(
 @pytest.mark.parametrize(
     ("tools", "expected"),
     [
-        (("input_text", "delegate", "complete"), "type"),
-        (("input_text", "delegate"), "type"),
-        (("input_text", "complete"), "type"),
-        (("input_text",), "type"),
+        (("tap_element", "type", "delegate", "complete"), "indexed_type"),
+        (("type", "delegate"), "focused_type"),
+        (("type", "complete"), "focused_type"),
+        (("type",), "focused_type"),
         (("delegate", "complete"), "delegate"),
         (("delegate",), "delegate"),
         (("complete",), "unfinished"),
@@ -165,7 +172,7 @@ async def test_planner_turn_explains_jev_abstention(
 def test_decision_system_only_shows_typing_guidance_for_available_choices(tools, expected):
     request = DecisionInput(
         goal="Find a book",
-        options=tuple(ActionCandidate(ToolCall(name), name) for name in tools),
+        options=tuple(ActionCandidate(Action(name, {}, "tool"), name) for name in tools),
     )
     prompt = render_prompt(
         DecisionConfig().system_prompt, **request.get_decision_prompt_variables()
@@ -179,7 +186,8 @@ def test_decision_system_only_shows_typing_guidance_for_available_choices(tools,
         "complete" in tools
     )
     guidance = {
-        "type": "then choose `input_text` with the requested text",
+        "indexed_type": "choose the field with `tap_element`, then choose `type`",
+        "focused_type": "choose `type` with the requested text once the field is focused",
         "delegate": "requires typing into an input field, choose `delegate`.",
         "unfinished": "requires typing into an input field, choose Unfinished.",
     }
@@ -190,13 +198,64 @@ def test_decision_system_only_shows_typing_guidance_for_available_choices(tools,
 def test_decision_system_only_suggests_wait_when_available(can_wait):
     request = DecisionInput(
         goal="Open the app",
-        options=(ActionCandidate(ToolCall("wait"), "Wait"),) if can_wait else (),
+        options=(ActionCandidate(Action("wait", {}, "device"), "Wait"),) if can_wait else (),
     )
     prompt = render_prompt(
         DecisionConfig().system_prompt, **request.get_decision_prompt_variables()
     )
     instruction = "If the screen is still loading (e.g. right after opening an app, no app content is visible yet), choose `wait`."
     assert (instruction in prompt) == can_wait
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_fast_agent_examples_use_registry_tool_signatures(native):
+    prompt = render_prompt(
+        AgentConfig().system_prompt,
+        platform="android",
+        native_tools=native,
+        parallel_tools=True,
+        screenshot_only=False,
+        vision=True,
+        tool_descriptions="",
+        available_tools={"key", "start_app", "tap_element", "type", "complete"},
+    )
+    if native:
+        assert 'call `key` with name_or_code "home"' in prompt
+    else:
+        assert '<invoke name="key">\n<parameter name="name_or_code">home</parameter>' in prompt
+        assert (
+            '<invoke name="start_app">\n<parameter name="app_id">com.google.android.calendar'
+            in prompt
+        )
+        assert '<invoke name="type">\n<parameter name="text">Team standup</parameter>' in prompt
+
+
+@pytest.mark.parametrize(
+    ("tools", "expectation"),
+    [
+        ({"type", "tap_element"}, "first call `tap_element` on the field"),
+        ({"type", "tap"}, "focus the field first"),
+        ({"tap"}, None),
+    ],
+)
+def test_fast_agent_typing_guidance_only_uses_offered_tools(tools, expectation):
+    prompt = render_prompt(
+        AgentConfig().system_prompt,
+        platform="android",
+        native_tools=True,
+        parallel_tools=False,
+        screenshot_only="tap_element" not in tools,
+        vision=True,
+        tool_descriptions="",
+        available_tools=tools | {"key", "complete"},
+    )
+    instructions = [line for line in prompt.splitlines() if line.startswith("- To enter text")]
+    if expectation is None:
+        assert not instructions
+    else:
+        [instruction] = instructions
+        assert expectation in instruction
+        assert "then call `type` with `text` and optional `clear`" in instruction
 
 
 def test_no_model_facing_prose_in_selector_code():

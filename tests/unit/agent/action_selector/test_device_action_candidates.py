@@ -1,10 +1,9 @@
-from mobilerun.core.state.ui_state import UIState
-
 from mobilerun_agents.agent.tools.helpers import element_targets
+from tests.unit.screen_fixtures import screen_view
 
 
 def state(elements):
-    return UIState(elements, "screen", "", {}, 1080, 2400)
+    return screen_view(elements=elements, formatted_text="screen", input_size=(1080, 2400))
 
 
 def test_candidate_keeps_typed_parameters_and_skips_disabled_offscreen():

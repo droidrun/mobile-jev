@@ -1,43 +1,57 @@
 from collections.abc import Mapping, Sequence
 from functools import partial
 
-from mobilerun.core.devices import Device
-from mobilerun.core.operator import Operator
+from mobilerun.core.extensions import Extension
+from mobilerun.core.runs import ActionRecording
 from mobilerun.models.results import ExecutionResult
+from mobilerun.utils.redaction import Redactor
+from mobilerun_core import AsyncDevice
 
 from mobilerun_agents.agent.action_selector import ActionSelector
 from mobilerun_agents.agent.action_selector.loader import default_setup
 from mobilerun_agents.agent.memory import BlockFactory
-from mobilerun_agents.agent.memory.memory import build_executor_memory
-from mobilerun_agents.agent.memory.registry import NO_MEMORY_BLOCKS
+from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.memory.models import NO_MEMORY_BLOCKS
 from mobilerun_agents.agent.tools import Tool
 from mobilerun_agents.agent.workflows.agent import AgentWorkflow
 from mobilerun_agents.config.loader import ConfigLoader
 
 from .consumers import T, execute_workflow
+from .recording import RecordingOperator
 
 
-class AgentOperator(Operator):
+class AgentOperator(RecordingOperator):
+    """Run a direct agent on the caller's device."""
+
     def __init__(
         self,
         selector: ActionSelector | None = None,
         tools: Sequence[Tool] = (),
         memory_blocks: Mapping[str, BlockFactory] = NO_MEMORY_BLOCKS,
         record: bool | None = None,
+        *,
+        extensions: Sequence[Extension] = (),
+        recorder: ActionRecording | None = None,
+        full_evidence: bool = False,
     ) -> None:
+        super().__init__(extensions=extensions)
         self._selector = selector
         self._tools = tuple(tools)
         self._memory_blocks = dict(memory_blocks)
         self._record = record
+        self._recorder = recorder
+        self._full_evidence = full_evidence
 
-    async def execute(
+    async def _execute(
         self,
-        device: Device,
+        device: AsyncDevice,
         instruction: str,
         *,
         output: type[T] | None = None,
         max_steps: int | None = None,
         timeout: float | None = None,
+        recorder: ActionRecording | None = None,
+        redactor: Redactor | None = None,
     ) -> ExecutionResult[T]:
         config = ConfigLoader.load()
         selector = self._selector
@@ -55,8 +69,13 @@ class AgentOperator(Operator):
             output,
             config.agent.max_steps if max_steps is None else max_steps,
             config.agent.workflow_timeout if timeout is None else timeout,
-            memory_factory=lambda: build_executor_memory(
-                config, device.platform, extra=self._memory_blocks
+            memory_factory=lambda: RunMemory.for_executor(
+                config, device.info().platform, extra=self._memory_blocks
             ),
             record=self._record,
+            extensions=self.extensions,
+            context_supplier=self.context,
+            recorder=self._recorder if recorder is None and redactor is None else recorder,
+            full_evidence=self._full_evidence,
+            redactor=redactor,
         )

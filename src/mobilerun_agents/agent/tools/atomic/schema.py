@@ -2,24 +2,23 @@
 
 import json
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from itertools import product
 from math import prod
 
 from llama_index.core.tools import BaseTool
-from mobilerun.core.devices import Device
 from mobilerun.models.context import JSONValue
+from mobilerun_core import Action
 
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import DecisionConfig, ToolsConfig
 
 from ..helpers import coordinate_pairs
+from .scope import action_scope
 
 
 @dataclass(frozen=True)
 class AtomicTool:
-    name: str
-    parameters: dict[str, JSONValue] = dataclass_field(default_factory=dict)
+    action: Action
     label: str = ""
     context: str = ""
 
@@ -29,13 +28,13 @@ def _display_value(value: JSONValue) -> str:
 
 
 def from_schema(
-    member: BaseTool, device: Device, tools: ToolsConfig, decision: DecisionConfig
+    member: BaseTool, tools: ToolsConfig, decision: DecisionConfig, *, zero_args_only: bool = False
 ) -> list[AtomicTool]:
     metadata = member.metadata
     name = metadata.get_name()
     schema = metadata.get_parameters_dict()
     properties = schema.get("properties", {})
-    if coordinate_pairs(properties):
+    if properties and (zero_args_only or coordinate_pairs(properties)):
         return []
     domains: dict[str, list[JSONValue]] = {}
     for key, field in sorted(properties.items()):
@@ -43,9 +42,7 @@ def from_schema(
         if ref.startswith("#/$defs/"):
             field = schema.get("$defs", {}).get(ref.removeprefix("#/$defs/"), {})
         values: list[JSONValue]
-        if name == "press_button" and key == "button":
-            values = list(sorted(device.supported_buttons))
-        elif "enum" in field:
+        if "enum" in field:
             values = field["enum"]
         elif "const" in field:
             values = [field["const"]]
@@ -60,10 +57,10 @@ def from_schema(
     limit = tools.max_schema_combinations
     if count > limit:
         return []
+    scope = action_scope(member)
     return [
         AtomicTool(
-            name,
-            dict(zip(domains, values, strict=True)),
+            Action(name, dict(zip(domains, values, strict=True)), scope),
             render_prompt(
                 decision.candidate_prompt,
                 kind="schema",

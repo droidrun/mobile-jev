@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 def test_user_paths_are_isolated(tmp_path):
-    from mobilerun.clients.local.login_store import credential_path
+    from mobilerun.clients.local.login_store import LoginStore
     from mobilerun.config.loader import ConfigLoader
     from mobilerun.config.settings import get_settings
 
@@ -11,7 +11,7 @@ def test_user_paths_are_isolated(tmp_path):
     for path in (
         settings.MOBILERUN_USER_CONFIG_DIR,
         ConfigLoader.get_user_config_path(),
-        credential_path(),
+        LoginStore.from_settings().path,
     ):
         assert path.is_relative_to(tmp_path)
 

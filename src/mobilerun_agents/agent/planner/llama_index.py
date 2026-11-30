@@ -1,11 +1,14 @@
 """Ask one LLM to plan the next subgoals or complete the overall run."""
 
+import asyncio
 from copy import copy
 from typing import Annotated
 
+from llama_index.core.base.llms.types import ImageBlock
 from llama_index.core.llms import LLM, ChatMessage, ChatResponse
 from llama_index.core.memory import Memory
 from llama_index.core.tools import BaseTool, FunctionTool, ToolSelection
+from mobilerun.core.screen import ScreenSnapshot
 from mobilerun.models.context import JSONValue
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from workflows import Context
@@ -48,12 +51,12 @@ def _decision(
         if call.error:
             raise InvalidResponse(call.error)
         try:
-            match call.name:
+            match call.action.name:
                 case "set_plan" if can_plan:
-                    plan = _SetPlan.model_validate(call.parameters, strict=True)
+                    plan = _SetPlan.model_validate(dict(call.action.arguments), strict=True)
                     return Plan(tuple(plan.subgoals), findings=tuple(plan.findings))
                 case "complete":
-                    answer = _Complete.model_validate(call.parameters, strict=True)
+                    answer = _Complete.model_validate(dict(call.action.arguments), strict=True)
                     if complete_only and not answer.success and not answer.message.strip():
                         raise InvalidResponse(
                             "Explain what blocked the goal in the complete message."
@@ -63,7 +66,9 @@ def _decision(
                     )
                 case name if name in tool_names:
                     return ToolSelection(
-                        tool_id=call.call_id or name, tool_name=name, tool_kwargs=call.parameters
+                        tool_id=call.call_id or name,
+                        tool_name=name,
+                        tool_kwargs=dict(call.action.arguments),
                     )
         except ValidationError:
             raise InvalidResponse(error) from None
@@ -78,6 +83,16 @@ class LlamaIndexPlanner(Planner):
         self._repair: str | None = None
         self._tools: tuple[BaseTool, ...] = ()
         self._feedback: str | None = None
+        self._screen: ScreenSnapshot | None = None
+
+    @property
+    def wants_screenshot(self) -> bool:
+        return adapter_capabilities(self.llm).vision
+
+    def with_screen(self, screen: ScreenSnapshot | None) -> "LlamaIndexPlanner":
+        planner = copy(self)
+        planner._screen = screen
+        return planner
 
     def with_tools(self, tools: tuple[BaseTool, ...], feedback: str | None) -> "LlamaIndexPlanner":
         planner = copy(self)
@@ -125,9 +140,12 @@ class LlamaIndexPlanner(Planner):
                 else []
             ),
         )
-        screenshot = current.screenshot if current else None
-        if screenshot is not None and not adapter_capabilities(self.llm).vision:
-            screenshot = None
+        pixels = (
+            await asyncio.to_thread(self._screen.render_screenshot)
+            if self._screen is not None and self.wants_screenshot
+            else None
+        )
+        screenshot = ImageBlock(image=pixels) if pixels is not None else None
         tools: list[BaseTool] = []
         tool_names = {member.metadata.get_name() for member in memory_tools}
         if "set_plan" in tool_names:

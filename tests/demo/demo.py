@@ -1,4 +1,4 @@
-"""Edit the block below, then run `python tests/demo/demo.py`."""
+"""Edit the block below, then run `python tests/demo/demo.py` (uses model tokens)."""
 
 import asyncio
 import json
@@ -12,16 +12,17 @@ from time import monotonic
 from typing import TypeVar
 
 import click
-from mobilerun import AndroidDevice, CloudDevice, Device, RemoteDevice
+from mobilerun.config.settings import get_settings
 from mobilerun.core.credentials import CloudCredentials, DictCredentials
 from mobilerun.core.extensions import Extension
 from mobilerun.core.mailbox import CloudMailbox
 from mobilerun.core.operator import Operator
 from mobilerun.core.phone_number import CloudPhoneNumber
-from mobilerun.errors import DeviceError
-from mobilerun.macro.player import MacroPlayer
-from mobilerun.macro.settings import get_macro_settings
+from mobilerun.errors import ExtensionNotSupported
+from mobilerun.errors.cloud import NumberAttachmentConflict
+from mobilerun.macro import MacroError, MacroPlayer, OlderMacroError, load_macro, resolve_macro_path
 from mobilerun.models.results import ExecutionResult
+from mobilerun_core import AsyncDevice, AsyncMobilerun, PortalError, UnsupportedOperation
 from pydantic import BaseModel, Field
 from workflows import Context, Workflow, step
 from workflows.events import StartEvent, StopEvent
@@ -42,12 +43,11 @@ from mobilerun_agents.agent.action_selector.llm.factory import build_llm
 from mobilerun_agents.agent.auth import CredentialMissing
 from mobilerun_agents.agent.logs import configure_cli_logging
 from mobilerun_agents.agent.workflows.core.state import PlanningState
-from mobilerun_agents.agent.workflows.core.targets import target
+from mobilerun_agents.agent.workflows.core.utils.targets.labels import target
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.settings import get_agent_settings
 
 # --- edit me ---------------------------------------------------------
-DEVICE = "4c1f61fd-5e3a-4d02-9457-478f05875ab9"  # serial, remote URL, or cloud ID
+DEVICE = "YOUR_CLOUD_DEVICE_ID"  # serial, visual-remote URL, or cloud ID
 CLOUD = True
 RUN = ["planner_delegation"]  # choose a name in DEMOS or ["all"]
 RESET = True  # stop the foreground app and press Home before each example
@@ -81,11 +81,10 @@ CREDENTIAL_NAME = "demo-login"
 CREDENTIAL_PACKAGE = "com.android.chrome"  # vault lookup key for Chrome
 CREDENTIAL_PASSWORD = "test-password-123"  # fake, local only
 CREDENTIAL_GOAL = (
-    "Open Chrome, tap the search bar, then call vault.type_field to paste the password "
+    "Open Chrome, tap the search bar, then use the vault's type-secret tool to type the password "
     "of the saved credential {name} into it. Don't press enter. Report whether the field is filled."
 )
 PHONE_NUMBER_ID: str | None = None  # existing cloud number ID, never a new purchase
-PHONE_NUMBER_TEST_CODE: str | None = None  # optional synthetic SMS code to mask in demo output
 PHONE_NUMBER_GOAL = (
     "Read the attached phone number and use sms.messages to check the latest inbound SMS "
     "for a verification code. Report whether you found a code, not the code itself."
@@ -109,8 +108,8 @@ class CodeCheck(BaseModel):
 
 T = TypeVar("T", bound=BaseModel)
 Result = ExecutionResult[BaseModel]
-Demo = Callable[[Device], Awaitable[str | Result]]
-Run = Callable[[Device], Awaitable[Result]]
+Demo = Callable[[AsyncDevice], Awaitable[str | Result]]
+Run = Callable[[AsyncDevice], Awaitable[Result]]
 AGENT_CONSOLE = logging.getLogger("mobilerun_agents.agent.logs.console")
 
 
@@ -136,34 +135,34 @@ async def delegated_selector() -> DelegatingSelector:
 
 
 async def execute(
-    operator: Operator, phone: Device, goal: str, output: type[T] | None = None
+    operator: Operator, phone: AsyncDevice, goal: str, output: type[T] | None = None
 ) -> ExecutionResult[T]:
-    return await operator.execute(phone, goal, output=output, max_steps=MAX_STEPS, timeout=TIMEOUT)
+    return await operator.do(phone, goal, output=output, max_steps=MAX_STEPS, timeout=TIMEOUT)
 
 
 def summary(result: ExecutionResult[T]) -> str:
     return f"success={result.success} steps={result.steps} answer={result.answer or '-'}"
 
 
-async def reset_phone(phone: Device) -> None:
+async def reset_phone(phone: AsyncDevice) -> None:
     if not RESET:
         return
-    if "stop_app" in phone.supported_operations:
-        with suppress(DeviceError):
-            ui = await phone.state.refresh()
-            match ui.phone_state.get("packageName"):
-                case str() as package if package:
-                    await phone.stop_app(package)
-    await phone.press_button("home")
+    if phone.supports("stop_app"):
+        with suppress(PortalError, UnsupportedOperation):
+            state = (await phone.observe()).phone_state
+            if state and state.package_name:
+                await phone.stop_app(state.package_name)
+    if phone.supports("key"):
+        await phone.key("home")
 
 
 # Run a plain LLM with the UI tree and no screenshot.
-async def llm(phone: Device, goal: str = EASY_GOAL, provider: str = DEFAULT) -> Result:
+async def llm(phone: AsyncDevice, goal: str = EASY_GOAL, provider: str = DEFAULT) -> Result:
     return await execute(AgentOperator(await llm_selector(provider, vision="off")), phone, goal)
 
 
 # Run tree + screenshot, then screenshot only, on the same goal.
-async def llm_vision(phone: Device) -> str:
+async def llm_vision(phone: AsyncDevice) -> str:
     modes: tuple[Vision, ...] = ("on", "only")
     results = []
     for mode in modes:
@@ -175,76 +174,75 @@ async def llm_vision(phone: Device) -> str:
 
 
 # Low-confidence Jev choices end the run without retrying or calling an LLM.
-async def jev(phone: Device, goal: str = JEV_GOAL) -> Result:
+async def jev(phone: AsyncDevice, goal: str = JEV_GOAL) -> Result:
     return await execute(AgentOperator(decision_selector()), phone, goal)
 
 
-# Hide the press_button tool from Jev.
-async def jev_exclude(phone: Device) -> Result:
-    return await execute(
-        AgentOperator(decision_selector(exclude={"press_button"})), phone, JEV_GOAL
-    )
+# Hide the key tool from Jev.
+async def jev_exclude(phone: AsyncDevice) -> Result:
+    return await execute(AgentOperator(decision_selector(exclude={"key"})), phone, JEV_GOAL)
 
 
 # Call the LLM only when Jev explicitly chooses delegate.
-async def delegation(phone: Device, goal: str = DELEGATION_GOAL) -> Result:
+async def delegation(phone: AsyncDevice, goal: str = DELEGATION_GOAL) -> Result:
     return await execute(AgentOperator(await delegated_selector()), phone, goal)
 
 
 # Give the LLM planner a separate LLM executor.
-async def planner_llm(phone: Device) -> Result:
+async def planner_llm(phone: AsyncDevice) -> Result:
     planner = LlamaIndexPlanner(await build_llm(*PLANNER))
     return await execute(PlanningOperator(planner, await llm_selector(*EXECUTOR)), phone, EASY_GOAL)
 
 
 # A failed Jev subgoal goes back to the planner rather than to a delegate.
-async def planner_jev(phone: Device) -> Result:
+async def planner_jev(phone: AsyncDevice) -> Result:
     planner = LlamaIndexPlanner(await build_llm(*PLANNER))
     return await execute(PlanningOperator(planner, decision_selector()), phone, EASY_GOAL)
 
 
 # Give the planner a Jev-first executor for the hard goal.
-async def planner_delegation(phone: Device, goal: str = GOAL) -> Result:
+async def planner_delegation(phone: AsyncDevice, goal: str = GOAL) -> Result:
     planner = LlamaIndexPlanner(await build_llm(*PLANNER))
     return await execute(PlanningOperator(planner, await delegated_selector()), phone, goal)
 
 
 async def with_extension(
-    phone: Device,
+    phone: AsyncDevice,
     extension: Extension,
     goal: str,
     exclude: tuple[str, ...] = (),
     output: type[T] | None = None,
 ) -> ExecutionResult[T]:
-    try:
-        await extension.bind(phone)
-        config = ConfigLoader.load().model_copy(deep=True)
-        config.tools.exclude = [*(config.tools.exclude or []), *exclude]
-        with ConfigLoader.override(config):
-            return await execute(AgentOperator(await llm_selector()), phone, goal, output)
-    finally:
-        await extension.close()  # Base also unbinds; only newly owned resources are released.
+    config = ConfigLoader.load().model_copy(deep=True)
+    config.tools.exclude = [*(config.tools.exclude or []), *exclude]
+    with ConfigLoader.override(config):
+        operator = AgentOperator(await llm_selector(), extensions=(extension,))
+        return await execute(operator, phone, goal, output)
 
 
 # Use a local fake vault or an existing cloud entry without exposing its value.
-async def vault_login(phone: Device) -> str:
+async def vault_login(phone: AsyncDevice) -> str:
     if CREDENTIAL_SOURCE == "local":
         vault = DictCredentials(
-            {CREDENTIAL_PACKAGE: {CREDENTIAL_NAME: {"password": CREDENTIAL_PASSWORD}}}
+            {CREDENTIAL_PACKAGE: {CREDENTIAL_NAME: {"password": CREDENTIAL_PASSWORD}}},
+            device=phone,
         )
     elif CREDENTIAL_SOURCE == "cloud":
-        vault = CloudCredentials()
+        vault = CloudCredentials(device=phone)
     else:
         return 'skipped: set CREDENTIAL_SOURCE to "local" or "cloud"'
-    goal = CREDENTIAL_GOAL.format(name=CREDENTIAL_NAME).replace(
-        "vault.type_field", "vault__type_field"
-    )
-    result: Result = await with_extension(phone, vault, goal)
+    try:
+        await vault.list()  # Populate the named tools without reading secret values.
+        result: Result = await with_extension(
+            phone, vault, CREDENTIAL_GOAL.format(name=CREDENTIAL_NAME)
+        )
+    finally:
+        await vault.close()
     return f"success={result.success} steps={result.steps}"
 
 
 async def verification_status(
-    phone: Device, extension: Extension, goal: str, exclude: tuple[str, ...] = ()
+    phone: AsyncDevice, extension: Extension, goal: str, exclude: tuple[str, ...] = ()
 ) -> str:
     goal += " Set output.found to true or false and leave the completion message null."
     # These examples present only a boolean; omit per-step and free-form console output.
@@ -259,33 +257,34 @@ async def verification_status(
 
 
 # Temporarily attach an existing cloud number and read inbound SMS only.
-async def phone_number(phone: Device) -> str:
+async def phone_number(phone: AsyncDevice) -> str:
     if not PHONE_NUMBER_ID:
         return "skipped: set PHONE_NUMBER_ID"
-    if phone.cloud_id is None or "cloud_telephony" not in phone.supported_operations:
+    if phone.info().backend != "cloud":
         return "skipped: use a cloud phone with telephony support"
-    if "sms" in phone.extensions:
-        return "skipped: use a test phone without a bound number"
-    number = await CloudPhoneNumber(PHONE_NUMBER_ID)
-    if number.device_id is not None:
-        await number.close()
-        return "skipped: use an unbound cloud number"
-    goal = PHONE_NUMBER_GOAL.replace("sms.messages", "sms__messages")
-    return await verification_status(phone, number, goal, exclude=("sms.send",))
+    async with CloudPhoneNumber(PHONE_NUMBER_ID) as number:
+        if number.device_id is not None:
+            return "skipped: use an unbound cloud number"
+        try:
+            await number.attach(phone)
+        except ExtensionNotSupported:
+            return "skipped: use a cloud phone with telephony support"
+        except NumberAttachmentConflict:
+            return "skipped: use a test phone without a bound number"
+        goal = PHONE_NUMBER_GOAL.replace("sms.messages", "sms__messages")
+        return await verification_status(phone, number, goal, exclude=("sms.send",))
 
 
-# Bind an existing mailbox and wait briefly for a synthetic email code.
-async def mailbox(phone: Device) -> str:
+# Borrow an existing mailbox and wait briefly for a synthetic email code.
+async def mailbox(phone: AsyncDevice) -> str:
     if not MAILBOX_ID:
         return "skipped: set MAILBOX_ID"
-    if "email" in phone.extensions:
-        return "skipped: use a device without a bound mailbox"
-    box = await CloudMailbox(MAILBOX_ID)
-    return await verification_status(phone, box, MAILBOX_GOAL)
+    async with CloudMailbox(MAILBOX_ID) as box:
+        return await verification_status(phone, box, MAILBOX_GOAL)
 
 
 # Ask the operator to validate the result against a Pydantic model.
-async def structured(phone: Device) -> str:
+async def structured(phone: AsyncDevice) -> str:
     result = await execute(AgentOperator(await llm_selector()), phone, STRUCTURED_GOAL, Battery)
     return result.output.model_dump_json() if result.output else summary(result)
 
@@ -299,41 +298,42 @@ async def note(ctx: Context[AgentState], text: str) -> str:
 
 
 # Register a custom tool with a workflow-injected Context.
-async def custom_tool(phone: Device) -> Result:
+async def custom_tool(phone: AsyncDevice) -> Result:
     return await execute(AgentOperator(await llm_selector(), tools=[note]), phone, CUSTOM_TOOL_GOAL)
 
 
 def latest_checkpoint() -> Path | None:
     return max(
-        get_agent_settings().runs_dir.glob("*/context.json"),
+        get_settings().runs_dir.glob("*/context.json"),
         key=lambda path: (path.stat().st_mtime_ns, path),
         default=None,
     )
 
 
 # Replay the macro exported by the operator for the newest saved run.
-async def macro(phone: Device) -> str:
-    checkpoint = latest_checkpoint()
-    if checkpoint is None:
-        return "skipped: no saved run yet"
-    path = (
-        Path(get_macro_settings().macro_directory).expanduser()
-        / checkpoint.parent.name
-        / "macro.json"
+async def macro(phone: AsyncDevice) -> str:
+    steps = max(
+        get_settings().runs_dir.glob("*/steps.jsonl"),
+        key=lambda path: (path.stat().st_mtime_ns, path),
+        default=None,
     )
-    if not path.is_file():
+    if steps is None:
+        return "skipped: no saved run yet"
+    try:
+        path = resolve_macro_path(steps.parent.name)
+    except OlderMacroError as exc:
+        return str(exc)
+    except MacroError:
         return "skipped: the latest run did not export a macro"
     player = MacroPlayer(phone)
-    recording = player.load_macro_from_file(path)
-    if not recording["actions"]:
-        return "skipped: no replayable actions in the latest run"
+    recording = load_macro(path)
     async with asyncio.timeout(TIMEOUT):
         success = await player.replay_macro(recording, max_steps=MAX_STEPS)
     return f"{'replayed' if success else 'stopped after'} {player.executed_steps} action(s)"
 
 
 # Restore the native Context and label each recorded action's target.
-async def inspect_run(_: Device) -> str:
+async def inspect_run(_: AsyncDevice) -> str:
     checkpoint = latest_checkpoint()
     if checkpoint is None:
         return "skipped: no saved run yet"
@@ -353,13 +353,13 @@ async def inspect_run(_: Device) -> str:
         if len(label) > 60:
             label = label[:59] + "…"
         lines.append(
-            f"{record.step}: {record.call.tool_name} {label} | "
+            f"{record.step}: {record.action.name} {label} | "
             f"ok={record.ok} changed={record.screen_changed}"
         )
     return "\n".join(lines) or "No actions recorded."
 
 
-async def compare(phone: Device, runs: Iterable[tuple[str, Run]]) -> int:
+async def compare(phone: AsyncDevice, runs: Iterable[tuple[str, Run]]) -> int:
     rows = ["setup/model\tsuccess\tsteps\tseconds\tanswer"]
     for label, run in runs:
         start = monotonic()
@@ -380,7 +380,7 @@ async def compare(phone: Device, runs: Iterable[tuple[str, Run]]) -> int:
 
 
 # Compare the same goal across providers from COMPARE.
-async def compare_models(phone: Device) -> str:
+async def compare_models(phone: AsyncDevice) -> str:
     runs = (
         (
             f"{provider}/{MODELS.get(provider, '?')}",
@@ -392,7 +392,7 @@ async def compare_models(phone: Device) -> str:
 
 
 # Compare LLM, Jev, delegation and planner + delegation on the same goal.
-async def compare_setups(phone: Device) -> str:
+async def compare_setups(phone: AsyncDevice) -> str:
     runs = (
         (fn.__name__, partial(fn, goal=COMPARE_GOAL))
         for fn in (llm, jev, delegation, planner_delegation)
@@ -446,15 +446,14 @@ async def _run_demos() -> None:
             print(f"\n=== {name} ===\nskipped: set {name.upper()}_ID")
         return
 
-    connection: Device
-    if CLOUD:
-        connection = CloudDevice(device_id=DEVICE)
-    elif DEVICE.startswith(("http://", "https://")):
-        connection = RemoteDevice(url=DEVICE)
-    else:
-        connection = AndroidDevice(serial=DEVICE)
     with ConfigLoader.override(config):
-        async with connection as phone:
+        async with AsyncMobilerun() as run:
+            if CLOUD:
+                phone = await run.connect(DEVICE, backend="cloud")
+            elif DEVICE.startswith(("http://", "https://")):
+                phone = await run.connect(backend="visual-remote", url=DEVICE)
+            else:
+                phone = await run.connect(DEVICE, backend="local-android-adb")
             for name in names:
                 print(f"\n=== {name} ===", flush=True)
                 if name not in active:

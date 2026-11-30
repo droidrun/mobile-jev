@@ -1,13 +1,17 @@
 import re
+from dataclasses import replace
 from io import BytesIO
 
 import pytest
 from llama_index.core.base.llms.types import TextBlock, ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, ImageBlock
 from llama_index.core.memory.memory import DEFAULT_MEMORY_BLOCKS_TEMPLATE
-from llama_index.core.tools import ToolSelection
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
+from mobilerun.models.screen import ScreenView
+from mobilerun.utils.images import resize_image_to_dimensions_with_grid
+from mobilerun.utils.redaction import Redactor
+from mobilerun_core import Action, ScreenGeometry
 from PIL import Image
 
 from mobilerun_agents.agent.action_selector import DecisionSelector
@@ -16,14 +20,34 @@ from mobilerun_agents.agent.action_selector.decision_model.base import Decision
 from mobilerun_agents.agent.action_selector.decision_model.images import prepare_image
 from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
+from mobilerun_agents.agent.action_selector.llm.models import Capabilities
 from mobilerun_agents.agent.events import Detail, Observed
 from mobilerun_agents.agent.logs import ConsoleLog
-from mobilerun_agents.agent.memory.memory import build_executor_memory
-from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
+from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord
-from mobilerun_agents.config.user_config import DecisionConfig, MobileConfig
+from mobilerun_agents.config.user_config import DecisionConfig, MobileConfig, ToolsConfig
 from tests.unit.agent.action_selector.fixtures import Turn
-from tests.unit.device_fixtures import fake_tools
+from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, execute_tool, fake_device
+
+
+def _wait_turn(goal="Test", ui=None):
+    device = fake_device()
+    registry = ToolRegistry.from_tools(device, (), ToolsConfig(), native_names={"wait"})
+    return Turn(
+        goal, device=device, registry=registry, snapshot=StepSnapshot(ui=ui or ScreenView())
+    )
+
+
+async def _visual_turn(image, goal="Test", native_names=("tap", "tap_element", "wait")):
+    device = fake_device(driver=FakeDriver(screenshot_bytes=image))
+    screen = StepScreen(ScreenProvider(device))
+    projected = await screen.observe(screenshot=True)
+    registry = ToolRegistry.from_tools(
+        device, (), ToolsConfig(), native_names=native_names, screen=screen
+    )
+    return Turn(goal, device=device, registry=registry, snapshot=projected)
 
 
 @pytest.fixture
@@ -31,6 +55,116 @@ def image():
     stream = BytesIO()
     Image.new("RGB", (100, 200)).save(stream, "PNG")
     return stream.getvalue()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("protected", ["secure", "filtered-secure", "tainted"])
+@pytest.mark.parametrize("decision", [False, True])
+async def test_protected_pixels_do_not_reach_selector(image, protected, decision):
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert not any(
+                isinstance(block, ImageBlock) for msg in messages for block in msg.blocks
+            )
+
+    class Model:
+        max_options = None
+        locates_points = False
+
+        async def decide(self, request):
+            assert request.screenshot is None
+            return Decision(option_index=0, confidence=1)
+
+    redactor = Redactor()
+    driver = FakeDriver(screenshot_bytes=image)
+    if protected == "secure":
+        driver.ui_tree["a11y_tree"][0]["isPassword"] = True
+    async with fake_device(driver=driver) as device:
+        if protected == "filtered-secure":
+            native = await device.observe(screenshot=True)
+            (target,) = native.elements
+            device.state_provider = ScriptedStateProvider(
+                replace(
+                    native, elements=(replace(target, password=True, bounds=None),), raw_state=None
+                )
+            )
+        screen = StepScreen(ScreenProvider(device, redactor=redactor))
+        snapshot = await screen.observe(screenshot=True)
+        if protected == "filtered-secure":
+            assert not snapshot.ui.elements
+        if protected == "tainted":
+            # Even a snapshot captured before a sensitive action must not be reused.
+            redactor.mark_sensitive()
+        registry = ToolRegistry.from_tools(
+            device, (), ToolsConfig(), native_names={"wait"}, screen=screen
+        )
+        turn = Turn(device=device, registry=registry, snapshot=snapshot)
+        await turn.select(DecisionSelector(Model()) if decision else Chat())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("normalized", [False, True])
+async def test_model_grid_is_drawn_at_final_pixel_dimensions(image, normalized):
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            (block,) = [b for b in messages[-1].blocks if isinstance(b, ImageBlock)]
+            with block.resolve_image() as stream:
+                assert stream.read() == resize_image_to_dimensions_with_grid(
+                    image, 50, 100, divisions=0 if normalized else 10
+                )
+
+    turn = await _visual_turn(image)
+    selector = Chat()
+    selector._image_limits = Capabilities(max_image_side=100, normalized_coords=normalized)
+    await turn.select(selector)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("clickable, secure", [(None, False), (False, False), (False, True)])
+@pytest.mark.parametrize("path", ["decision", "llm", "dispatch"])
+async def test_indexed_tap_eligibility_agrees_between_selectors_and_dispatch(
+    clickable, secure, path
+):
+    expected = clickable is None
+
+    class Chat(LLMSelector):
+        @property
+        def supports_native_tool_calls(self):
+            return True
+
+        async def _achat(self, messages, **kwargs):
+            names = {tool.metadata.get_name() for tool in kwargs["tools"]}
+            assert ("tap_element" in names) is expected
+
+    class Model:
+        max_options = None
+        locates_points = False
+
+        async def decide(self, request):
+            assert (
+                any(option.action.name == "tap_element" for option in request.options) is expected
+            )
+            return Decision(option_index=0, confidence=1)
+
+    driver = FakeDriver()
+    if clickable is not None:
+        driver.ui_tree["a11y_tree"][0].update(isClickable=clickable, isLongClickable=True)
+    if secure:
+        driver.ui_tree["a11y_tree"][0]["isPassword"] = True
+    async with fake_device(driver=driver, hitl_gate=lambda *_: True) as device:
+        screen = StepScreen(ScreenProvider(device))
+        snapshot = await screen.observe()
+        (row,) = snapshot.ui.elements
+        registry = ToolRegistry.from_tools(device, [], ToolsConfig(), screen=screen)
+        turn = Turn(device=device, registry=registry, snapshot=snapshot)
+        if path == "decision":
+            await turn.select(DecisionSelector(Model(), "off"))
+        elif path == "llm":
+            await turn.select(Chat("off"))
+        else:
+            result = await execute_tool(turn, "tap_element", index=row.index)
+            assert result.success is expected
+            assert any(name == "tap" for name, *_ in driver.calls) is expected
 
 
 @pytest.mark.anyio
@@ -58,16 +192,15 @@ async def test_executor_request_renders_default_memory_order():
             )
 
     phone = {"packageName": "com.google.android.gm", "activityName": "Inbox"}
-    turn = Turn(
-        goal="Find order",
-        tools=fake_tools("wait"),
-        ui=UIState([], "Inbox (current observation)", "", phone, 100, 200),
+    turn = _wait_turn(
+        "Find order", ScreenView(formatted_text="Inbox (current observation)", phone_state=phone)
     )
-    before = StepSnapshot(ui=UIState([], "Previous inbox", "", phone, 100, 200))
+    before = StepSnapshot(ui=ScreenView(formatted_text="Previous inbox", phone_state=phone))
     turn.state.actions = [
         ActionRecord(
             step=step,
-            call=ToolSelection(tool_id=str(step), tool_name="wait", tool_kwargs={}),
+            action=Action("wait", {}, "tool"),
+            call_id=str(step),
             ok=True,
             summary="Waited",
             before=before,
@@ -75,7 +208,7 @@ async def test_executor_request_renders_default_memory_order():
         )
         for step in (1, 2)
     ]
-    turn.memory = build_executor_memory(MobileConfig(), "android")
+    turn.memory = RunMemory.for_executor(MobileConfig(), "android")
     try:
         assert (await turn.select(Chat("off"))).calls[0].tool_name == "wait"
     finally:
@@ -95,7 +228,9 @@ async def test_jev_builds_request_from_observation_registry_and_memory(
 
         async def decide(self, request):
             assert (request.state is not None) is has_tree
-            assert request.screenshot == (image if has_image else None)
+            assert (request.screenshot is not None) is has_image
+            if has_image:
+                assert Image.open(BytesIO(request.screenshot)).size == (100, 200)
             assert request.goal == "Use battery"
             assert request.memory == "checked settings"
             assert "retry here" in request.previous_action
@@ -108,12 +243,7 @@ async def test_jev_builds_request_from_observation_registry_and_memory(
                 )
             )
 
-    turn = Turn(
-        goal="Use battery",
-        tools=fake_tools("tap", "tap_element", "wait"),
-        screenshot=image,
-        elements=[{"index": 1}],
-    )
+    turn = await _visual_turn(image, "Use battery")
     turn.state.repair = "retry here"
     turn.state.current.device_context = [
         ContextItem(source="battery", kind="status", data={"level": 63})
@@ -155,9 +285,7 @@ async def test_llm_uses_vision_specific_inputs_and_tools(vision, tool, has_image
             text = f'<function_calls><invoke name="{tool}">{args}</invoke></function_calls>'
             return ChatResponse(message=ChatMessage(role="assistant", content=text))
 
-    turn = Turn(
-        tools=fake_tools("tap", "tap_element", "wait"), screenshot=image, elements=[{"index": 1}]
-    )
+    turn = await _visual_turn(image)
     turn.state.repair = "retry here"
     turn.state.current.device_context = [
         ContextItem(source="battery", kind="status", data={"level": 63})
@@ -174,6 +302,65 @@ async def test_llm_uses_vision_specific_inputs_and_tools(vision, tool, has_image
     result = await turn.select(Chat(vision))
     turn.memory.aget.assert_awaited_once_with(state=turn.state)
     assert result.calls[0].tool_name == tool
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "native_names, normalized, max_side, expected, size",
+    [
+        pytest.param(
+            {"tap_element"}, True, None, {"tap_element"}, "100x200", id="normalized-index-only"
+        ),
+        pytest.param(
+            {"tap_element"}, False, 100, {"tap_element"}, "50x100", id="resized-index-only"
+        ),
+        pytest.param(
+            {"tap", "tap_element"},
+            True,
+            None,
+            {"tap", "tap_element"},
+            "100x200",
+            id="normalized-both",
+        ),
+        pytest.param({"tap_element"}, False, None, {"tap_element"}, "100x200", id="index-only"),
+        pytest.param(
+            {"tap", "tap_element"}, False, None, {"tap", "tap_element"}, "100x200", id="both"
+        ),
+    ],
+)
+async def test_screen_guidance_matches_offered_tools(
+    image, native_names, normalized, max_side, expected, size
+):
+    class Chat(LLMSelector):
+        def __init__(self):
+            super().__init__()
+            self._image_limits = Capabilities(normalized_coords=normalized, max_image_side=max_side)
+
+        @property
+        def supports_native_tool_calls(self):
+            return True
+
+        async def _achat(self, messages, **kwargs):
+            offered = {tool.metadata.get_name() for tool in kwargs["tools"]}
+            assert offered == {*expected, "complete"}
+            screen = messages[-1].content
+            assert f"The screenshot is {size}." in screen
+            assert "1. EditText" in screen
+            if normalized or max_side:
+                assert "(10,20,30,40)" not in screen
+                assert "labeled coordinate grid" not in screen
+            assert ("For coordinate tools," in screen) is ("tap" in expected)
+            assert ("Use element indices for indexed tools." in screen) is (
+                "tap_element" in expected
+            )
+            if "tap" in expected:
+                assert (
+                    "use 0–1000 on each axis" if normalized else "use pixels in this image"
+                ) in screen
+            return None
+
+    turn = await _visual_turn(image, native_names=native_names)
+    await turn.select(Chat())
 
 
 @pytest.mark.anyio
@@ -206,7 +393,7 @@ async def test_native_requests_keep_system_text_and_prior_image_in_supported_rol
             )
 
     previous_image = ImageBlock(image=image)
-    turn = Turn(tools=fake_tools("wait"), screenshot=image)
+    turn = await _visual_turn(image, native_names={"wait"})
     turn.memory.aget.return_value = [
         ChatMessage(
             role="system",
@@ -220,14 +407,15 @@ async def test_native_requests_keep_system_text_and_prior_image_in_supported_rol
 
 
 @pytest.mark.anyio
-async def test_llm_rejects_tool_excluded_by_vision():
+async def test_llm_rejects_tool_excluded_by_vision(image):
     class Chat(LLMSelector):
         async def _achat(self, messages, **kwargs):
             reply = '<function_calls><invoke name="tap"><parameter name="x">20</parameter><parameter name="y">40</parameter></invoke></function_calls>'
             return ChatResponse(message=ChatMessage(role="assistant", content=reply))
 
     with pytest.raises(InvalidResponse):
-        await Turn(tools=fake_tools("tap")).select(Chat("off"))
+        turn = await _visual_turn(image, native_names={"tap"})
+        await turn.select(Chat("off"))
 
 
 def test_typesafe_image_limits_and_coverage(image):
@@ -269,7 +457,7 @@ async def test_selector_reports_only_debug_memory(kind, level, caplog):
         memory_blocks=[("goal", [TextBlock(text="Find order\nfull block second line")])]
     )
     caplog.set_level(level, logger="mobilerun_agents.agent.logs.console")
-    turn = Turn(tools=fake_tools("wait"))
+    turn = _wait_turn()
     turn.memory = DiagnosticMemory()
     await turn.select(Chat("off") if kind == "llm" else DecisionSelector(Model(), vision="off"))
     details = [e for e in turn.events if isinstance(e, Detail) and e.section == "memory"]
@@ -289,3 +477,101 @@ async def test_selector_reports_only_debug_memory(kind, level, caplog):
     assert "goal: Find order" in compact
     assert "full block second line" not in compact
     assert "msgs" not in compact
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("selector_kind", ["llm", "decision"])
+async def test_lazy_vision_replaces_tree_and_bound_snapshot_before_selection(image, selector_kind):
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert "Second" in messages[-1].content and "First" not in messages[-1].content
+            assert any(type(block) is ImageBlock for block in messages[-1].blocks)
+            return None
+
+    class Model:
+        max_options = None
+        locates_points = False
+
+        async def decide(self, request):
+            assert (
+                "Second" in request.state.formatted_text
+                and "First" not in request.state.formatted_text
+            )
+            assert Image.open(BytesIO(request.screenshot)).size == (100, 200)
+            return None
+
+    driver = FakeDriver(screenshot_bytes=image)
+    async with fake_device(driver=driver) as device:
+        row = driver.ui_tree["a11y_tree"][0]
+        row["text"] = "First"
+        first = await device.observe(screenshot=False)
+        row["text"] = "Second"
+        second = await device.observe(screenshot=True)
+        device.state_provider = ScriptedStateProvider(first, second)
+        screen = StepScreen(ScreenProvider(device))
+        snapshot = await screen.observe(screenshot=False)
+        registry = ToolRegistry.from_tools(device, (), ToolsConfig(), screen=screen)
+        turn = Turn(device=device, registry=registry, snapshot=snapshot)
+        await turn.select(Chat() if selector_kind == "llm" else DecisionSelector(Model()))
+        assert "Second" in turn.state.current.ui.formatted_text
+        assert screen.current(turn.state.current) is not None
+        assert screen.current(snapshot) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("normalized,model_x,model_y", [(False, 20, 40), (True, 200, 200)])
+async def test_llm_can_use_bound_tree_coordinates_when_screenshot_is_unavailable(
+    normalized, model_x, model_y
+):
+    from mobilerun.core.screen import ScreenOptions
+
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert all(type(block) is not ImageBlock for block in messages[-1].blocks)
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=(
+                        f'<function_calls><invoke name="tap"><parameter name="x">{model_x}</parameter>'
+                        f'<parameter name="y">{model_y}</parameter></invoke></function_calls>'
+                    ),
+                )
+            )
+
+    driver = FakeDriver(supported={"tap", "get_ui_tree"})
+    async with fake_device(driver=driver) as device:
+        screen = StepScreen(ScreenProvider(device, options=ScreenOptions(normalized=normalized)))
+        snapshot = await screen.observe(screenshot=False)
+        registry = ToolRegistry.from_tools(device, (), ToolsConfig(), screen=screen)
+        turn = Turn(device=device, registry=registry, snapshot=snapshot)
+        [call] = (await turn.select(Chat())).calls
+        assert call.tool_kwargs == {"x": 20, "y": 40}
+
+
+@pytest.mark.anyio
+async def test_llm_excludes_native_coordinates_without_input_extent(image):
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert any(type(block) is ImageBlock for block in messages[-1].blocks)
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=(
+                        '<function_calls><invoke name="tap"><parameter name="x">10</parameter>'
+                        '<parameter name="y">20</parameter></invoke></function_calls>'
+                    ),
+                )
+            )
+
+    driver = FakeDriver(screenshot_bytes=image)
+    async with fake_device(driver=driver) as device:
+        captured = await device.observe(screenshot=True)
+        no_extent = replace(captured, geometry=ScreenGeometry((100, 200), None))
+        device.state_provider = ScriptedStateProvider(no_extent)
+        screen = StepScreen(ScreenProvider(device))
+        snapshot = await screen.observe(screenshot=True)
+        assert snapshot.ui.geometry.input_size is None
+        registry = ToolRegistry.from_tools(device, (), ToolsConfig(), screen=screen)
+        turn = Turn(device=device, registry=registry, snapshot=snapshot)
+        with pytest.raises(InvalidResponse):
+            await turn.select(Chat())

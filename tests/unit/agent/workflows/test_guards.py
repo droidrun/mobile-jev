@@ -3,14 +3,15 @@ from itertools import pairwise
 from typing import Literal
 
 import pytest
-from llama_index.core.tools import ToolSelection
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.models.recording import Fingerprint
+from mobilerun_core import Action
 
 from mobilerun_agents.agent.memory.blocks.history import HistoryBlock
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState
 from mobilerun_agents.agent.workflows.guards import Stop, check
 from mobilerun_agents.config.user_config import AgentConfig
+from tests.unit.screen_fixtures import screen_view
 
 
 @pytest.mark.parametrize(
@@ -27,7 +28,9 @@ from mobilerun_agents.config.user_config import AgentConfig
 )
 def test_guards(screens, names, max_steps, reason):
     snapshots = [
-        StepSnapshot(ui=UIState([{"resourceId": screen}], "", "", {}, 10, 10), device_context=[])
+        StepSnapshot(
+            ui=screen_view(), fingerprint=Fingerprint(app=None, activity=None, elements=(screen,))
+        )
         for screen in screens
     ]
     state = AgentState(goal="Find the screen", max_steps=max_steps, current=snapshots[-1])
@@ -37,7 +40,8 @@ def test_guards(screens, names, max_steps, reason):
         state.actions.append(
             ActionRecord(
                 step=step,
-                call=ToolSelection(tool_id=str(step), tool_name=name, tool_kwargs={}),
+                action=Action(name, {}, "tool"),
+                call_id=str(step),
                 ok=True,
                 summary="done",
                 thought=None,
@@ -53,9 +57,8 @@ def test_guards(screens, names, max_steps, reason):
 async def test_scrolling_new_text_on_same_structure_is_progress():
     def snapshot(page):
         return StepSnapshot(
-            ui=UIState(
-                [{"resourceId": "row", "text": page}], page, "", {"packageName": "shop"}, 100, 100
-            )
+            ui=screen_view(formatted_text=page),
+            fingerprint=Fingerprint(app="shop", activity=None, elements=("row",)),
         )
 
     first = snapshot("Page 0")
@@ -69,7 +72,8 @@ async def test_scrolling_new_text_on_same_structure_is_progress():
                 before=before,
                 ok=True,
                 summary="scroll",
-                call=ToolSelection(tool_id=str(step), tool_name="swipe", tool_kwargs={}),
+                action=Action("swipe", {}, "tool"),
+                call_id=str(step),
                 screen_changed=before.compare(after),
             )
         )
@@ -87,8 +91,8 @@ async def test_zip_sheet_repeat_ignores_carousel_changes(variation):
 
     def snapshot(n):
         return StepSnapshot(
-            ui=UIState(
-                [
+            ui=screen_view(
+                elements=(
                     {"index": 0, "resourceId": f"carousel-frame-{n}"},
                     {
                         "index": 26 + n if variation == "index" else 26,
@@ -97,13 +101,9 @@ async def test_zip_sheet_repeat_ignores_carousel_changes(variation):
                             "Search" if variation == "target" and n % 2 else "Enter a US zip code"
                         ),
                     },
-                ],
-                "",
-                "",
-                {},
-                100,
-                100,
-            )
+                ),
+            ),
+            fingerprint=Fingerprint(app=None, activity=None, elements=(f"carousel-frame-{n}",)),
         )
 
     for step in range(1, 6):
@@ -114,13 +114,12 @@ async def test_zip_sheet_repeat_ignores_carousel_changes(variation):
         state.actions.append(
             ActionRecord(
                 step=step,
-                call=ToolSelection(
-                    tool_id=str(step),
-                    tool_name=(
-                        "long_press_element" if variation == "tool" and step % 2 else "tap_element"
-                    ),
-                    tool_kwargs=args,
+                action=Action(
+                    "long_press_element" if variation == "tool" and step % 2 else "tap_element",
+                    args,
+                    "tool",
                 ),
+                call_id=str(step),
                 ok=True,
                 summary="done",
                 before=before,
@@ -144,30 +143,24 @@ async def test_zip_sheet_repeat_ignores_carousel_changes(variation):
 
 
 def test_target_uses_before_snapshot_not_element_index():
-    from mobilerun_agents.agent.workflows.core.targets import target
+    from mobilerun_agents.agent.workflows.core.utils.targets.labels import target
 
     for index in (26, 41):
         record = ActionRecord(
             step=1,
-            call=ToolSelection(
-                tool_id="tap", tool_name="tap_element", tool_kwargs={"index": index}
-            ),
+            action=Action("tap_element", {"index": index}, "tool"),
+            call_id="tap",
             ok=True,
             summary="done",
             before=StepSnapshot(
-                ui=UIState(
-                    [
+                ui=screen_view(
+                    elements=(
                         {
                             "index": index,
                             "className": "android.widget.TextView",
                             "text": "Enter a US zip code",
-                        }
-                    ],
-                    "",
-                    "",
-                    {},
-                    100,
-                    100,
+                        },
+                    ),
                 )
             ),
         )
@@ -177,7 +170,10 @@ def test_target_uses_before_snapshot_not_element_index():
 def _history(screens: str, calls_per_step: tuple[int, ...]) -> AgentState:
     snapshots = [
         StepSnapshot(
-            ui=UIState([{"resourceId": screen}] if screen != "?" else [], "", "", {}, 10, 10)
+            ui=screen_view(),
+            fingerprint=(
+                Fingerprint(app=None, activity=None, elements=(screen,)) if screen != "?" else None
+            ),
         )
         for screen in screens
     ]
@@ -187,9 +183,8 @@ def _history(screens: str, calls_per_step: tuple[int, ...]) -> AgentState:
         actions=[
             ActionRecord(
                 step=step,
-                call=ToolSelection(
-                    tool_id=f"{step}-{call}", tool_name="tap", tool_kwargs={"x": step}
-                ),
+                action=Action("tap", {"x": step}, "tool"),
+                call_id=f"{step}-{call}",
                 ok=True,
                 summary="done",
                 before=before,

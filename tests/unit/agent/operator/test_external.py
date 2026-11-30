@@ -1,13 +1,15 @@
-from importlib import metadata
-from unittest.mock import Mock
+from importlib.metadata import EntryPoint
 
 import pytest
+from mobilerun.core.extensions import Extension
 from mobilerun.core.operator import Operator
-from mobilerun.models.results import ExecutionResult
+from mobilerun.core.operator.helpers import plugins
+from mobilerun.errors.operator_plugins import OperatorPluginError
+from mobilerun.models.results import ExecutionResult, ExpectationVerdict
 from pydantic import BaseModel
 
 from mobilerun_agents import ExternalOperator
-from tests.unit.device_fixtures import MemoryDevice
+from tests.unit.device_fixtures import fake_device
 
 
 class Count(BaseModel):
@@ -15,13 +17,27 @@ class Count(BaseModel):
 
 
 class InventoryOperator(Operator):
-    def __init__(self):
+    def __init__(self, *, extensions=()):
+        super().__init__(extensions=extensions)
+        self.checks = []
         self.calls = []
         self.result = ExecutionResult[Count](success=True, output=Count(items=3), device="demo")
 
-    async def execute(self, device, instruction, *, output=None, max_steps=None, timeout=None):
+    def check(self, device):
+        self.checks.append(device)
+
+    async def _execute(self, device, instruction, *, output=None, max_steps=None, timeout=None):
         self.calls.append((device, instruction, output, max_steps, timeout))
+        if output is ExpectationVerdict:
+            return ExecutionResult[ExpectationVerdict](
+                success=True, output=ExpectationVerdict(passed=True, reason="found"), device="demo"
+            )
         return self.result
+
+
+class InvalidConstructor(InventoryOperator):
+    def __init__(self, required):
+        pytest.fail("signature must be checked before construction")
 
 
 @pytest.fixture
@@ -29,70 +45,79 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.fixture
+def install_plugin(monkeypatch):
+    def install(plugin):
+        monkeypatch.setitem(globals(), "fixture_plugin", plugin)
+        entry = EntryPoint("inventory", f"{__name__}:fixture_plugin", "mobilerun.operators")
+
+        def discover(group):
+            assert group == "mobilerun.operators"
+            return {entry.name: entry}
+
+        monkeypatch.setattr(plugins, "discover", discover)
+
+    return install
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("export_class", [True, False])
-async def test_external_operator_loads_once_and_returns_plugin_result(monkeypatch, export_class):
-    plugins = []
+async def test_external_operator_passes_extensions_and_checks_once_per_invocation(install_plugin):
+    instances = []
+    supplied = []
 
     class Plugin(InventoryOperator):
-        def __init__(self):
-            super().__init__()
-            plugins.append(self)
+        def __init__(self, *, extensions=()):
+            supplied.append(extensions)
+            super().__init__(extensions=extensions)
+            instances.append(self)
 
-    entry = Mock(spec=metadata.EntryPoint)
-    entry.load.return_value = Plugin if export_class else Plugin()
-    discover = Mock(return_value=[entry])
-    monkeypatch.setattr(metadata, "entry_points", discover)
-
-    operator = ExternalOperator("inventory")
-    discover.assert_not_called()
-    device = MemoryDevice()
-    first = await operator.execute(device, "Count items", output=Count, max_steps=4, timeout=2.5)
-    second = await operator.execute(device, "Count again")
-    [plugin] = plugins
-    assert first is second is plugin.result
-    discover.assert_called_once_with(group="mobilerun.agents", name="inventory")
-    entry.load.assert_called_once_with()
-    assert plugin.calls == [
-        (device, "Count items", Count, 4, 2.5),
-        (device, "Count again", None, None, None),
-    ]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("export", [object(), object])
-async def test_external_operator_rejects_non_operator_exports(monkeypatch, export):
-    entry = Mock(spec=metadata.EntryPoint)
-    entry.load.return_value = export
-    monkeypatch.setattr(metadata, "entry_points", lambda **filters: [entry])
-    with pytest.raises(ValueError, match=r"inventory.*Operator"):
-        await ExternalOperator("inventory").execute(MemoryDevice(), "Count items")
+    install_plugin(Plugin)
+    extension = Extension()
+    operator = ExternalOperator("inventory", extensions=[extension])
+    assert not instances
+    async with fake_device() as device:
+        first = await operator.do(device, "Count items", output=Count, max_steps=4, timeout=2.5)
+        second = await operator.do(device, "Count again")
+        expectation = await operator.expect(device, "Items exist", timeout=1.5)
+        [plugin] = instances
+        assert first is second is plugin.result
+        assert expectation.passed and expectation.reason == "found"
+        assert supplied[0] is operator.extensions is plugin.extensions
+        assert plugin.extensions == (extension,)
+        assert len(plugin.checks) == 3 and all(checked is device for checked in plugin.checks)
+        assert all(call[0] is device for call in plugin.calls)
+        assert [call[1:] for call in plugin.calls[:2]] == [
+            ("Count items", Count, 4, 2.5),
+            ("Count again", None, None, None),
+        ]
+        assert plugin.calls[2][2:] == (ExpectationVerdict, None, 1.5)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("count", [0, 2])
-async def test_external_operator_requires_exactly_one_entry_point(monkeypatch, count):
-    entry = Mock(spec=metadata.EntryPoint)
-    monkeypatch.setattr(metadata, "entry_points", lambda **filters: [entry] * count)
-    with pytest.raises(ValueError, match=rf"inventory.*found {count}"):
-        await ExternalOperator("inventory").execute(MemoryDevice(), "Count items")
-    entry.load.assert_not_called()
-
-
-@pytest.mark.anyio
-async def test_device_do_honors_external_operator_device_check(monkeypatch):
-    device = MemoryDevice()
+async def test_external_operator_rejects_bad_pairing_before_dispatch(install_plugin):
+    checks = []
 
     class Plugin(InventoryOperator):
-        def check(self, checked_device):
-            assert checked_device is device
+        def check(self, device):
+            checks.append(device)
             raise ValueError("unsupported fixture device")
 
-    plugin = Plugin()
-    entry = Mock(spec=metadata.EntryPoint)
-    entry.load.return_value = plugin
-    monkeypatch.setattr(metadata, "entry_points", lambda **filters: [entry])
+        async def _execute(self, *args, **kwargs):
+            pytest.fail("must not dispatch after a failed device check")
 
-    with pytest.raises(ValueError, match="unsupported fixture device"):
-        await device.do("Count items", operator=ExternalOperator("inventory"))
-    assert not plugin.calls
+    install_plugin(Plugin)
+    async with fake_device() as device:
+        with pytest.raises(ValueError, match="unsupported fixture device"):
+            await ExternalOperator("inventory").do(device, "Count items")
+        assert len(checks) == 1 and checks[0] is device
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "plugin, match", [(Operator, "concrete Operator subclass"), (InvalidConstructor, "extensions=")]
+)
+async def test_external_operator_uses_framework_entry_validation(install_plugin, plugin, match):
+    install_plugin(plugin)
+    async with fake_device() as device:
+        with pytest.raises(OperatorPluginError, match=match):
+            await ExternalOperator("inventory").do(device, "Count items")

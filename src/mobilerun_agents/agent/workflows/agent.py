@@ -1,31 +1,29 @@
 """Observe, select, execute and finish one agent invocation."""
 
-import json
-from asyncio import sleep
 from contextlib import AbstractContextManager, nullcontext
-from typing import Any, cast
+from typing import Any
 
-from llama_index.core.base.llms.types import ChatMessage
-from llama_index.core.memory import Memory
 from llama_index.core.tools import ToolSelection
 from mobilerun.core.runs import recording_scope
-from mobilerun.models.context import JSONValue
-from pydantic import BaseModel, PrivateAttr, ValidationError
+from mobilerun_core import Action
+from pydantic import BaseModel, ValidationError
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
 from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Repaired, Selected
-from mobilerun_agents.agent.tools.base import ActionResult, Completion
+from mobilerun_agents.agent.tools.atomic.scope import action_scope
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
+from mobilerun_agents.agent.tools.models.results import ActionResult, Completion
+from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.config.user_config import AgentConfig
 
 from .core.privacy import mask_value
-from .core.snapshot import StepSnapshot
-from .core.state import ActionRecord, AgentState, Outcome, clear_latest_action_screenshots
+from .core.state import ActionRecord, AgentState, Outcome, TerminalStatus
 from .guards import check
-from .resources import DeviceResource, MemoryResource, ServicesResource
+from .resources import MemoryResource, SessionResource, screen_location
+from .utils.verification.feedback import VerificationPrompt
 
 
 class Begin(StartEvent):
@@ -50,80 +48,54 @@ class Done(Event):
     outcome: Outcome
 
 
-class _VerificationPrompt(Memory):
-    """One selector turn of private tool feedback; never write it to memory blocks."""
-
-    _source: Memory = PrivateAttr()
-    _feedback: list[str] = PrivateAttr()
-
-    @classmethod
-    def for_selection(cls, memory: Memory, feedback: list[str]) -> "_VerificationPrompt":
-        view = cls.model_construct(**vars(memory))
-        view._source, view._feedback = memory, feedback
-        return view
-
-    async def aget(
-        self, input: str | ChatMessage | None = None, **block_kwargs: Any
-    ) -> list[ChatMessage]:
-        messages = await self._source.aget(input, **block_kwargs)
-        return [*messages, ChatMessage(role="user", content="\n".join(self._feedback))]
-
-
-def _step_count(state: AgentState) -> int:
-    return state.actions[-1].step if state.actions else 0
-
-
-def _invalid_selection(
-    selection: Selection, services: ServicesResource, parallel: bool
-) -> str | None:
-    if not selection.calls:
-        return "No tool selected; choose an available tool."
-    if not parallel and len(selection.calls) != 1:
-        return "Call exactly one tool."
-    for call in selection.calls:
-        if reason := services.registry.validate(call):
-            return reason
-    return None
-
-
 class AgentWorkflow(Workflow):
     def __init__(
         self,
         selector: ActionSelector,
         config: AgentConfig | None = None,
         output: type[BaseModel] | None = None,
+        registry: ToolRegistry | None = None,
         **options: Any,
     ) -> None:
         self.selector = selector
         self.config = config or AgentConfig()
         self.output = output
+        self.registry = registry
         options.setdefault("timeout", self.config.workflow_timeout)
         super().__init__(**options)
+
+    def _invalid_selection(self, selection: Selection, registry: ToolRegistry) -> str | None:
+        if not selection.calls:
+            return "No tool selected; choose an available tool."
+        if not self.config.parallel_tools and len(selection.calls) != 1:
+            return "Call exactly one tool."
+        for call in selection.calls:
+            if reason := registry.validate(call):
+                return reason
+        return None
 
     @step
     async def observe(
         self,
         ctx: Context[AgentState],
         ev: Begin | Observe,
-        device: DeviceResource,
-        services: ServicesResource,
+        session: SessionResource,
     ) -> Select | Done:
         match ev:
             case Begin(goal=goal, max_steps=max_steps):
                 await ctx.store.set_state(
                     AgentState(
-                        goal=goal,
+                        goal=session.redactor.redact(goal),
                         max_steps=self.config.max_steps if max_steps is None else max_steps,
                     )
                 )
-            case Observe() if self.config.settle_delay:
-                await sleep(self.config.settle_delay)
         with recording_scope(enabled=False):
-            snapshot = await StepSnapshot.observe(device)
-            if not snapshot.ui.elements:
-                await snapshot.capture_screenshot(device)
+            match ev:
+                case Observe() if self.config.settle_delay:
+                    await session.device.wait(self.config.settle_delay)
+            snapshot = await session.observe()
         async with ctx.store.edit_state() as state:
-            number = _step_count(state)
+            number = state.step_count
             for record in reversed(state.actions):
                 if record.step != number:
                     break
@@ -132,13 +104,15 @@ class AgentWorkflow(Workflow):
             state.retry_with_delegate = False
             stopped = check(state, self.config)
         if stopped is not None:
-            return Done(outcome=Outcome(success=False, reason=stopped.reason))
-        phone = snapshot.ui.phone_state
+            return Done(
+                outcome=Outcome(status=TerminalStatus(success=False, reason=stopped.reason))
+            )
+        package, activity = screen_location(snapshot)
         ctx.write_event_to_stream(
             Observed(
                 step=number + 1,
-                package=phone.get("packageName"),
-                activity=phone.get("activityName"),
+                package=package,
+                activity=activity,
             )
         )
         return Select()
@@ -148,21 +122,33 @@ class AgentWorkflow(Workflow):
         self,
         ctx: Context[AgentState],
         ev: Select,
-        device: DeviceResource,
         memory: MemoryResource,
-        services: ServicesResource,
+        session: SessionResource,
     ) -> Select | Act | Done:
-        registry = services.registry
+        registry = self.registry if self.registry is not None else session.registry
         try:
             feedback = registry.take_verification_feedback()
-            prompt = _VerificationPrompt.for_selection(memory, feedback) if feedback else memory
+            prompt = VerificationPrompt.for_selection(memory, feedback) if feedback else memory
             try:
                 with recording_scope(enabled=False):
-                    selection = await self.selector.select(ctx, device, prompt, registry)
+                    selection = await self.selector.select(ctx, session.device, prompt, registry)
             finally:
                 feedback.clear()
             if selection.abstained:
                 abstention = selection.jev_abstention
+                if abstention is not None:
+                    redact = session.redactor.redact
+                    abstention = abstention.model_copy(
+                        update={
+                            "choice": redact(abstention.choice),
+                            "choices": redact(abstention.choices),
+                            "thought": (
+                                redact(abstention.thought)
+                                if abstention.thought is not None
+                                else None
+                            ),
+                        }
+                    )
                 if abstention is None:
                     message = "Unfinished: the selector took no action."
                 elif abstention.choice == "abstain":
@@ -184,20 +170,22 @@ class AgentWorkflow(Workflow):
                     )
                 return Done(
                     outcome=Outcome(
-                        success=False,
-                        message=message,
-                        reason="abstained",
-                        jev_abstention=abstention,
+                        status=TerminalStatus(
+                            success=False,
+                            message=message,
+                            reason="abstained",
+                            jev_abstention=abstention,
+                        )
                     )
                 )
-            reason = _invalid_selection(selection, services, self.config.parallel_tools)
+            reason = self._invalid_selection(selection, registry)
         except InvalidResponse as error:
             selection = Selection()
-            reason = str(error)
+            reason = session.redactor.redact(str(error))
         safe_calls, safe_thought = registry.redact_selection(selection.calls, selection.thought)
         thoughts = (*ev.thoughts, safe_thought) if safe_thought else ev.thoughts
         state = await ctx.store.get_state()
-        number = _step_count(state) + 1
+        number = state.step_count + 1
         if reason is None:
             ctx.write_event_to_stream(
                 Selected(
@@ -216,7 +204,11 @@ class AgentWorkflow(Workflow):
             state.repair = None if spent else reason
         ctx.write_event_to_stream(Repaired(step=number, attempt=attempt, reason=reason))
         if spent:
-            return Done(outcome=Outcome(success=False, message=reason, reason="repair_attempts"))
+            return Done(
+                outcome=Outcome(
+                    status=TerminalStatus(success=False, message=reason, reason="repair_attempts")
+                )
+            )
         return Select(thoughts=thoughts)
 
     @step
@@ -224,23 +216,20 @@ class AgentWorkflow(Workflow):
         self,
         ctx: Context[AgentState],
         ev: Act,
-        device: DeviceResource,
-        services: ServicesResource,
+        session: SessionResource,
     ) -> Observe | Done:
         state = await ctx.store.get_state()
         before = state.current
         assert before is not None
-        number = _step_count(state) + 1
-        registry = services.registry
-        rec = device.recording_device()
+        number = state.step_count + 1
+        registry = self.registry if self.registry is not None else session.registry
+        rec = session.recorder
         outcome = None
         output_rejections = sum(
-            record.call.tool_name == "complete" and not record.ok for record in state.actions
+            record.action.name == "complete" and not record.ok for record in state.actions
         )
         try:
-            for index, call in enumerate(ev.calls):
-                (safe_call,), safe_thought = registry.redact_selection([call], ev.thought)
-                resolved = registry.resolve(safe_call)
+            for call in ev.calls:
                 steps: AbstractContextManager[list[int]] = (
                     rec.collect_steps() if rec is not None else nullcontext([])
                 )
@@ -249,9 +238,9 @@ class AgentWorkflow(Workflow):
                     with steps as step_ids:
                         raw = await registry.execute(call, ctx)
                     match raw:
-                        case Completion():
-                            outcome = self._completion(raw)
-                            feedback = ActionResult(outcome.success, outcome.message or "")
+                        case Completion(success=success, message=message, output=output):
+                            outcome = Outcome.completed(success, message, output, self.output)
+                            feedback = ActionResult(success, message or "")
                         case ActionResult():
                             feedback = raw
                         case _:
@@ -261,25 +250,33 @@ class AgentWorkflow(Workflow):
                     feedback = ActionResult(False, tool_error_summary(error, schema))
                 except Exception as error:
                     feedback = ActionResult(False, tool_error_summary(error))
-                summary = str(mask_value(feedback.summary, device.known_codes_redactor()))
+                # Tool execution can have learned a secret echoed by the model.
+                (safe_call,), safe_thought = registry.redact_selection([call], ev.thought)
+                resolved = registry.resolve(safe_call)
+                summary = str(mask_value(feedback.summary, session.redactor))
                 record = ActionRecord(
                     step=number,
-                    call=resolved,
+                    action=Action(
+                        resolved.tool_name,
+                        resolved.tool_kwargs,
+                        action_scope(registry.by_name.get(call.tool_name)),
+                    ),
+                    call_id=resolved.tool_id,
                     ok=feedback.success,
                     summary=summary,
                     thought=safe_thought,
                     before=before,
                 )
                 async with ctx.store.edit_state() as state:
-                    if index == 0:
-                        clear_latest_action_screenshots(state.actions)
                     state.actions.append(record)
                 ctx.write_event_to_stream(Acted(action=record, step_ids=step_ids))
                 if outcome is None and call.tool_name == "complete" and not record.ok:
                     output_rejections += 1
                     if output_rejections >= self.config.max_output_validation_attempts:
                         outcome = Outcome(
-                            success=False, message=feedback.summary, reason="output_attempts"
+                            status=TerminalStatus(
+                                success=False, message=summary, reason="output_attempts"
+                            )
                         )
                 if outcome is not None:
                     break
@@ -290,31 +287,12 @@ class AgentWorkflow(Workflow):
 
         return Done(outcome=outcome) if outcome is not None else Observe()
 
-    def _completion(self, value: Completion) -> Outcome:
-        output = value.output if value.success else None
-        if value.success and self.output is not None:
-            # Keep the validated input JSON, including any validation aliases.
-            self.output.model_validate_json(json.dumps(output), strict=True)
-        return Outcome(
-            success=value.success,
-            message=value.message,
-            reason="complete",
-            output=cast(JSONValue, output),
-        )
-
     @step
     async def finish(
-        self, ctx: Context[AgentState], ev: Done, services: ServicesResource
+        self, ctx: Context[AgentState], ev: Done, session: SessionResource
     ) -> StopEvent:
-        outcome = ev.outcome
-        redact_code = services.registry.device.known_codes_redactor()
-        outcome = outcome.model_copy(
-            update={
-                "message": mask_value(outcome.message, redact_code),
-                "output": mask_value(outcome.output, redact_code),
-            }
-        )
+        outcome = ev.outcome.redacted(session.redactor)
         async with ctx.store.edit_state() as state:
-            state.outcome = outcome
-        ctx.write_event_to_stream(Finished(outcome=outcome, steps=_step_count(state)))
-        return StopEvent(result=ev.outcome)
+            state.outcome = outcome.status
+        ctx.write_event_to_stream(Finished(steps=state.step_count))
+        return StopEvent(result=outcome)

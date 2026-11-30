@@ -1,258 +1,183 @@
-"""Choice labels and reachable element targets from public UIState data."""
+"""Choice labels from sanitized screen rows; core resolves reachability on dispatch."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
 
-from mobilerun.core.state.ui_state import UIState
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from mobilerun.models.screen import ProjectedElement, ScreenView
 
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import DecisionConfig
 
 
-class Element(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-    index: int
-    text: str = ""
-    class_name: str = Field(default="", alias="className")
-    type: str = ""
-    bounds: str = ""
-    resource: str = Field(default="", alias="resourceId")
-    value: str = ""
-    placeholder: str = ""
-    label: str = ""
-    details: dict[str, Any] = Field(default_factory=dict)
-    descendants: int | None = None
-    clickable: bool = Field(default=True, alias="isClickable")
-    long_clickable: bool = Field(default=False, alias="isLongClickable")
-    enabled: bool = Field(default=True, alias="isEnabled")
-    visible: bool = Field(default=True, alias="isVisibleToUser")
-    checked: str = Field(default="", alias="checkedState")
+def _short_class(element: ProjectedElement) -> str:
+    return element.class_name.rsplit(".", 1)[-1].removeprefix("XCUIElementType")
 
-    @property
-    def offerable(self) -> bool:
-        left, top, right, bottom = self.box
-        return (
-            self.enabled
-            and self.visible
-            and right > left
-            and bottom > top
-            and (self.clickable or self.long_clickable or self.kind == "text_field")
-        )
 
-    @property
-    def box(self) -> tuple[int, int, int, int]:
-        values = TypeAdapter(tuple[int, int, int, int]).validate_python(self.bounds.split(","))
-        return values
-
-    @property
-    def short_class(self) -> str:
-        return (self.class_name or self.type).rsplit(".", 1)[-1].removeprefix("XCUIElementType")
-
-    @property
-    def ios(self) -> bool:
-        return bool(self.type or self.class_name.startswith("XCUIElementType"))
-
-    @property
-    def kind(self) -> str:
-        short = self.short_class.lower()
-        if "switch" in short or short in {"toggle", "togglebutton"}:
-            return "switch"
-        if "checkbox" in short:
-            return "checkbox"
-        if "radiobutton" in short:
-            return "radio_button"
-        if "edittext" in short or short in {
+def _kind(element: ProjectedElement) -> str:
+    short = _short_class(element).lower()
+    if "switch" in short or short in {"toggle", "togglebutton"}:
+        return "switch"
+    if "checkbox" in short:
+        return "checkbox"
+    if "radiobutton" in short:
+        return "radio_button"
+    if (
+        element.editable is True
+        or "edittext" in short
+        or short
+        in {
             "textfield",
             "securetextfield",
             "searchfield",
             "searchview",
             "autocompletetextview",
-        }:
-            return "text_field"
-        if short == "textview" and (self.type or self.class_name.startswith("XCUI")):
-            return "text_field"
-        if "button" in short:
-            return "button"
-        return {
-            "tab": "tab",
-            "slider": "slider",
-            "seekbar": "slider",
-            "spinner": "dropdown",
-            "checkedtextview": "option",
-        }.get(short, "")
+        }
+        or (short == "textview" and (element.legacy_ios or element.class_name.startswith("XCUI")))
+    ):
+        return "text_field"
+    if "button" in short:
+        return "button"
+    return {
+        "tab": "tab",
+        "slider": "slider",
+        "seekbar": "slider",
+        "spinner": "dropdown",
+        "checkedtextview": "option",
+    }.get(short, "")
 
-    @property
-    def own_text(self) -> str:
-        text = self.text.strip()
-        short = self.class_name.rsplit(".", 1)[-1]
-        if (
-            text in {self.resource, self.class_name}
-            or text.startswith("XCUIElementType")
-            or (short and text.endswith(f".{short}"))
-        ):
-            text = ""
-        description = str(self.details.get("description") or "").strip()
-        if description.startswith("XCUIElementType"):
-            description = ""
-        if (
-            self.class_name.startswith("XCUIElementType")
-            and text in {"0", "1"}
-            and (
-                self.kind in {"switch", "checkbox", "radio_button", "option"}
-                or self.short_class == "Cell"
-                or (description and description != text)
-            )
-        ):
-            text = ""
-        return text
 
-    @property
-    def name(self) -> str:
-        text = self.own_text
-        description = str(self.details.get("description") or "").strip()
-        if description.startswith("XCUIElementType"):
-            description = ""
-        if self.kind == "text_field":
-            return (
-                description
-                or str(self.details.get("hint") or "")
-                or self.placeholder
-                or ("" if self.details.get("password") else text)
-            )
-        return ", ".join(
-            s for s in (text, description if description.lower() not in text.lower() else "") if s
+def _name(element: ProjectedElement) -> str:
+    label = element.label.strip()
+    if label in {element.resource_id, element.class_name} or label.startswith("XCUIElementType"):
+        label = ""
+    description = element.description.strip()
+    if description.startswith("XCUIElementType"):
+        description = ""
+    if _kind(element) == "text_field":
+        return description or element.hint or ("" if element.password else label)
+    if (
+        element.class_name.startswith("XCUIElementType")
+        and label in {"0", "1"}
+        and (
+            _kind(element) in {"switch", "checkbox", "radio_button", "option"}
+            or _short_class(element) == "Cell"
+            or description
         )
-
-    @property
-    def state_note(self) -> str:
-        if self.checked.startswith("isChecked="):
-            on = self.checked == "isChecked=True"
-        elif self.kind in {"switch", "checkbox", "radio_button", "option"} and (
-            self.value or self.text
-        ) in {"0", "1"}:
-            on = (self.value or self.text) == "1"
-        else:
-            return ""
-        return "state_true" if on else "state_false"
-
-    def field_label_and_contents(self, name: str, beside: str) -> tuple[str, str]:
-        description = str(self.details.get("description") or "").strip() or beside
-        hint = str(self.details.get("hint") or self.placeholder).strip()
-        if self.details.get("password"):
-            return description or hint or name, ""
-        if self.kind == "text_field" and self.type:
-            field_name = beside or (self.label if self.label != hint else "") or hint or name
-            return field_name, self.value if self.value not in {hint, field_name} else ""
-        if self.kind == "text_field":
-            field_name = description or hint
-            text = self.own_text
-            if self.details.get("showingHint") or text in {description, hint}:
-                return field_name or name, ""
-            if field_name and text:
-                return field_name, text
-            name = field_name or name
-        value = self.value if self.value not in {name, self.placeholder} else ""
-        return name, value if self.kind == "text_field" else ""
+    ):
+        label = ""
+    return ", ".join(
+        part
+        for part in (label, description if description.lower() not in label.lower() else "")
+        if part
+    )
 
 
-def _flatten(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        item for element in elements for item in (element, *_flatten(element.get("children") or []))
-    ]
+def _state_note(element: ProjectedElement) -> str:
+    checked = element.checked
+    if checked is None and _kind(element) in {"switch", "checkbox", "radio_button", "option"}:
+        value = element.value or element.label
+        if value in {"0", "1"}:
+            checked = value == "1"
+    return "" if checked is None else "state_true" if checked else "state_false"
+
+
+def _interactive(element: ProjectedElement) -> bool:
+    return element.clickable is not False or element.long_clickable is True
+
+
+def tap_eligible(element: ProjectedElement, input_size: tuple[int, int] | None) -> bool:
+    """Accept unknown clickability, but never an explicitly non-clickable target."""
+    if (
+        element.bounds is None
+        or element.clickable is False
+        or element.enabled is False
+        or element.visible is False
+    ):
+        return False
+    left, top, right, bottom = element.bounds
+    if right <= left or bottom <= top:
+        return False
+    if input_size is None:
+        return True
+    width, height = input_size
+    return right > 0 and left < width and bottom > 0 and top < height
 
 
 def element_targets(
-    state: UIState, config: DecisionConfig | None = None
+    state: ScreenView, config: DecisionConfig | None = None
 ) -> tuple[tuple[int, str], ...]:
     config = config or DecisionConfig()
-    elements = []
-    for raw in _flatten(state.elements):
-        try:
-            element = Element.model_validate(raw)
-            left, top, right, bottom = element.box
-        except ValidationError:
-            continue
-        if element.visible:
-            elements.append(element)
-    options: list[tuple[int, str]] = []
-    screen_area = (state.screen_width or 0) * (state.screen_height or 0)
-    borrowed = borrowed_names(elements, screen_area, config)
-    toggles = toggle_names(elements, borrowed, screen_area, config)
-    submit = keyboard_submit_indices(elements)
-    field_labels = {
-        e.index: label_beside(e, elements, config.knob_slack)
-        for e in elements
-        if e.kind == "text_field" and not e.details.get("description") and not e.details.get("hint")
-    }
-    try:
-        focused = FocusState.model_validate(state.phone_state or {})
-    except ValidationError:
-        focused = FocusState()
-    matches = [
-        e
-        for e in elements
-        if focused.isEditable
-        and focused.focusedElement
-        and e.resource == focused.focusedElement.resourceId
-        and e.resource
+    elements = [
+        row for row in state.elements if row.bounds is not None and row.visible is not False
     ]
-    if len(matches) > 1 and focused.focusedElement and focused.focusedElement.text:
-        matches = [e for e in matches if e.text == focused.focusedElement.text]
-    focus_index = matches[0].index if len(matches) == 1 else None
-    widgets: dict[int, Element] = {}
+    parents = {row.index: row.parent_index for row in elements}
+    options: list[tuple[int, str]] = []
+    width, height = state.geometry.input_size or (0, 0)
+    screen_area = width * height
+    borrowed = borrowed_names(elements, parents, screen_area, config)
+    targets = [e for e in elements if tap_eligible(e, state.geometry.input_size)]
+    toggles = toggle_names(targets, elements, parents, borrowed, screen_area, config)
+    submit = keyboard_submit_indices(elements, parents)
+    focus_index = state.focused_index
+    widgets: dict[int, ProjectedElement] = {}
     for widget in elements:
-        if widget.clickable or widget.long_clickable or not widget.state_note:
+        if _interactive(widget) or not _state_note(widget):
             continue
         owner = _smallest_container(
             widget,
-            (c for c in elements if c.clickable or c.long_clickable),
+            (c for c in elements if _interactive(c)),
+            parents,
             screen_area * config.max_owner_screen_share,
         )
         if owner is not None:
             widgets.setdefault(owner.index, widget)
     seen = set()
-    for e in elements:
-        if e.index in seen or not e.offerable:
+    for e in targets:
+        if e.index in seen:
             continue
         seen.add(e.index)
-        try:
-            x, y = state.get_element_coords(e.index)
-        except (KeyError, ValueError):
-            continue
-        if (state.screen_width and not 0 <= x < state.screen_width) or (
-            state.screen_height and not 0 <= y < state.screen_height
-        ):
-            continue
-        name = e.name or toggles.get(e.index, "")
-        resource = e.resource.rsplit("/", 1)[-1]
+        assert e.bounds is not None
+        _, top, _, bottom = e.bounds
+        y = (max(0, top) + min(bottom, height)) / 2 if height else 0
+        name = _name(e) or toggles.get(e.index, "")
+        resource = e.resource_id.rsplit("/", 1)[-1]
         if not name:
             name = ", ".join(borrowed.get(e.index, []))
             if name and resource and not any(char.isalpha() for char in name):
                 name = f"{resource}: {name}"
         name = name or resource
-        name, contents = e.field_label_and_contents(name, field_labels.get(e.index, ""))
+        contents = ""
+        kind = _kind(e)
+        if kind == "text_field":
+            # Legacy iOS can provide a real label alongside a separate value and placeholder.
+            legacy_label = e.label if e.legacy_ios and e.value and e.label != e.value else ""
+            field_label = (
+                e.description
+                or legacy_label
+                or e.hint
+                or label_beside(e, elements, config.knob_slack)
+            )
+            if field_label:
+                name = field_label
+            if not e.password and not state.opaque:
+                value = e.value or ("" if e.legacy_ios else e.label)
+                if value not in {name, e.description, e.hint, e.class_name, e.resource_id}:
+                    contents = value
         nested_widget = widgets.get(e.index)
-        element_kind = e.kind or (nested_widget.kind if nested_widget else "")
-        if e.short_class in {"SearchField", "SearchView"}:
+        element_kind = kind or (_kind(nested_widget) if nested_widget else "")
+        if _short_class(e) in {"SearchField", "SearchView"}:
             element_kind = "search_field"
-        if not element_kind and e.details.get("editable"):
-            element_kind = "text_field"
-        state_note = e.state_note or (nested_widget.state_note if nested_widget else "")
+        state_note = _state_note(e) or (_state_note(nested_widget) if nested_widget else "")
         notes = [state_note] if state_note else []
-        extra = str(e.details.get("stateDescription") or "")
-        if state_note or (extra and extra in name):
-            extra = ""
-        if e.kind in {"slider", "dropdown"} and e.value not in {name, e.placeholder}:
-            extra = extra or e.value
-        notes.extend(k for k in ("selected", "focused", "password") if e.details.get(k))
-        if e.index == focus_index and "focused" not in notes:
+        extra = e.value if kind in {"slider", "dropdown"} and e.value not in {name, e.hint} else ""
+        if e.index == focus_index:
             notes.append("focused")
-        if y < state.screen_height * config.edge_share:
+        if e.password:
+            notes.append("password")
+        if height and y < height * config.edge_share:
             notes.append("top")
-        elif y > state.screen_height * (1 - config.edge_share):
+        elif height and y > height * (1 - config.edge_share):
             notes.append("bottom")
         options.append(
             (
@@ -266,29 +191,29 @@ def element_targets(
                     contents=contents,
                     extra=extra,
                     notes=notes,
-                    unnamed_class=e.short_class,
+                    unnamed_class=_short_class(e),
                 ),
             )
         )
     return tuple(options)
 
 
-class FocusedElement(BaseModel):
-    resourceId: str = ""
-    text: str = ""
+def _ancestor(
+    outer: ProjectedElement, inner: ProjectedElement, parents: dict[int, int | None]
+) -> bool:
+    parent = inner.parent_index
+    visited = {inner.index}
+    while parent is not None and parent not in visited:
+        if parent == outer.index:
+            return True
+        visited.add(parent)
+        parent = parents.get(parent)
+    return False
 
 
-class FocusState(BaseModel):
-    isEditable: bool = False
-    focusedElement: FocusedElement | None = None
-
-
-def contains(outer: Element, inner: Element) -> bool:
-    return outer.descendants is None or outer.index < inner.index <= outer.index + outer.descendants
-
-
-def inside(inner: Element, outer: Element, slack: int = 0) -> bool:
-    a, b = inner.box, outer.box
+def inside(inner: ProjectedElement, outer: ProjectedElement, slack: int = 0) -> bool:
+    a, b = inner.bounds, outer.bounds
+    assert a is not None and b is not None
     return (
         b[0] - slack <= a[0]
         and b[1] - slack <= a[1]
@@ -297,90 +222,104 @@ def inside(inner: Element, outer: Element, slack: int = 0) -> bool:
     )
 
 
-def area(element: Element) -> int:
-    left, top, right, bottom = element.box
+def area(element: ProjectedElement) -> int:
+    assert element.bounds is not None
+    left, top, right, bottom = element.bounds
     return (right - left) * (bottom - top)
 
 
 def _smallest_container(
-    element: Element, candidates: Iterable[Element], max_area: float, slack: int = 0
-) -> Element | None:
+    element: ProjectedElement,
+    candidates: Iterable[ProjectedElement],
+    parents: dict[int, int | None],
+    max_area: float,
+    slack: int = 0,
+) -> ProjectedElement | None:
+    has_hierarchy = any(parent is not None for parent in parents.values())
     containers = (
         c
         for c in candidates
         if c is not element
         and inside(element, c, slack)
-        and contains(c, element)
+        and (not has_hierarchy or _ancestor(c, element, parents))
         and (not max_area or area(c) <= max_area)
     )
     return min(containers, key=area, default=None)
 
 
-def label_beside(element: Element, elements: list[Element], slack: int) -> str:
-    y = (element.box[1] + element.box[3]) // 2
+def label_beside(element: ProjectedElement, elements: list[ProjectedElement], slack: int) -> str:
+    assert element.bounds is not None
+    y = (element.bounds[1] + element.bounds[3]) // 2
     labels = [
         other
         for other in elements
         if other is not element
-        and other.visible
-        and not other.kind
-        and other.name
-        and other.box[1] <= y <= other.box[3]
-        and other.box[2] <= element.box[0] + slack
+        and other.bounds is not None
+        and other.visible is not False
+        and not _kind(other)
+        and _name(other)
+        and other.bounds[1] <= y <= other.bounds[3]
+        and other.bounds[2] <= element.bounds[0] + slack
     ]
-    nearest = max(labels, key=lambda other: other.box[2], default=None)
-    return nearest.name if nearest else ""
+    nearest = max(labels, key=lambda other: other.bounds[2] if other.bounds else 0, default=None)
+    return _name(nearest) if nearest else ""
 
 
 def borrowed_names(
-    elements: list[Element], screen_area: int, config: DecisionConfig
+    elements: list[ProjectedElement],
+    parents: dict[int, int | None],
+    screen_area: int,
+    config: DecisionConfig,
 ) -> dict[int, list[str]]:
     borrowed: dict[int, list[str]] = {}
-    containers = [e for e in elements if e.clickable or e.long_clickable]
+    containers = [e for e in elements if _interactive(e)]
     for e in elements:
-        if e.clickable or e.long_clickable or not e.name or e.kind == "text_field":
+        if _interactive(e) or not _name(e) or _kind(e) == "text_field":
             continue
-        owner = _smallest_container(e, containers, screen_area * config.max_owner_screen_share)
+        owner = _smallest_container(
+            e, containers, parents, screen_area * config.max_owner_screen_share
+        )
         if owner is not None:
             texts = borrowed.setdefault(owner.index, [])
-            if e.name not in texts and len(texts) < config.borrowed_text_limit:
-                texts.append(e.name)
+            if _name(e) not in texts and len(texts) < config.borrowed_text_limit:
+                texts.append(_name(e))
     return borrowed
 
 
 def toggle_names(
-    elements: list[Element],
+    targets: list[ProjectedElement],
+    elements: list[ProjectedElement],
+    parents: dict[int, int | None],
     borrowed: dict[int, list[str]],
     screen_area: int,
     config: DecisionConfig,
 ) -> dict[int, str]:
     names: dict[int, str] = {}
-    for e in elements:
-        if (
-            e.kind not in {"switch", "checkbox", "radio_button", "option"}
-            or e.name
-            or not e.offerable
-        ):
+    for e in targets:
+        if _kind(e) not in {"switch", "checkbox", "radio_button", "option"} or _name(e):
             continue
         owner = _smallest_container(
             e,
-            (c for c in elements if c.name or borrowed.get(c.index)),
+            (c for c in elements if _name(c) or borrowed.get(c.index)),
+            parents,
             screen_area * config.max_owner_screen_share,
             config.knob_slack,
         )
         if owner is not None:
-            names[e.index] = owner.name or ", ".join(borrowed.get(owner.index, []))
+            names[e.index] = _name(owner) or ", ".join(borrowed.get(owner.index, []))
         else:
             names[e.index] = label_beside(e, elements, config.knob_slack)
     return names
 
 
-def keyboard_submit_indices(elements: list[Element]) -> set[int]:
+def keyboard_submit_indices(
+    elements: list[ProjectedElement], parents: dict[int, int | None]
+) -> set[int]:
     verbs = {"search", "go", "done", "return", "send", "next", "join", "continue", "route"}
     return {
         e.index
         for keyboard in elements
-        if keyboard.ios and keyboard.short_class == "Keyboard" and keyboard.descendants
+        if _short_class(keyboard) == "Keyboard"
         for e in elements
-        if contains(keyboard, e) and {e.name.lower(), e.resource.lower()} & verbs
+        if _ancestor(keyboard, e, parents) and {_name(e).lower(), e.resource_id.lower()} & verbs
     }

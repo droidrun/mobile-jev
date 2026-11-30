@@ -1,12 +1,20 @@
 """Load agent settings without rewriting the shared device configuration."""
 
+import logging
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import yaml
-from mobilerun.config.loader import ConfigFile
+from mobilerun.config.file import ConfigFile
+from mobilerun.config.settings import get_settings
 
+from .migration import convert_legacy_config
 from .settings import get_agent_settings
 from .user_config import MobileConfig, RecordingConfig
+
+_log = logging.getLogger(__name__)
+_LEGACY_IMPORTED = "_legacy_imported"
 
 
 class _ConfigYAML(yaml.SafeLoader):
@@ -29,6 +37,8 @@ class ConfigLoader(ConfigFile[MobileConfig]):
     def load(cls, config_path: str | None = None) -> MobileConfig:
         if config_path is None and (resolved := cls._override.get()) is not None:
             return resolved
+        if not config_path:
+            cls._import_legacy()
         config = super().load(config_path)
         enabled = get_agent_settings().MOBILERUN_AGENT_RECORDING_ENABLED
         if enabled is not None and enabled != config.recording.enabled:
@@ -38,8 +48,62 @@ class ConfigLoader(ConfigFile[MobileConfig]):
         return config
 
     @classmethod
+    def update(cls, edit: Callable[[MobileConfig], None]) -> Path:
+        cls._import_legacy()
+        return super().update(edit)
+
+    @classmethod
+    def _import_legacy(cls) -> None:
+        destination = cls.get_user_config_path()
+        override = get_settings().MOBILERUN_CONFIG
+        source = (
+            Path(override)
+            if override and override.strip()
+            else destination.with_name("config.yaml")
+        )
+        if (
+            not source.is_file()
+            or source.resolve() == destination.resolve()
+            or cls._has_saved_config(destination)
+        ):
+            return
+        with cls._lock(destination):
+            if cls._has_saved_config(destination):
+                return  # Do not replace settings or the marker of an earlier import.
+            try:
+                data = cls.parse_yaml(source.read_text(encoding="utf-8"))
+                config = convert_legacy_config(data) if isinstance(data, dict) else None
+            except FileNotFoundError:
+                return  # The source can disappear between checking and reading.
+            except (OSError, ValueError):
+                raise ValueError(f"Invalid legacy agent config at {source}") from None
+            if config is not None:
+                cls._save_dict({**cls.to_dict(config), _LEGACY_IMPORTED: True}, destination)
+                _log.info("Imported legacy agent settings from %s to %s", source, destination)
+
+    @classmethod
+    def _has_saved_config(cls, path: Path) -> bool:
+        try:
+            return bool(cls.parse_yaml(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return False
+
+    @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MobileConfig:
+        if data.get(_LEGACY_IMPORTED) is True:
+            data = {key: value for key, value in data.items() if key != _LEGACY_IMPORTED}
         return cls.config_type.validate_file_data(data)
+
+    @classmethod
+    def _save_config(cls, config: MobileConfig, path: Path) -> Path:
+        data = cls.to_dict(config)
+        try:
+            previous = cls.parse_yaml(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            previous = None  # An explicit save may replace a missing or invalid file.
+        if isinstance(previous, dict) and previous.get(_LEGACY_IMPORTED) is True:
+            data[_LEGACY_IMPORTED] = True
+        return cls._save_dict(data, path)
 
     @classmethod
     def to_dict(cls, config: MobileConfig) -> dict[str, Any]:

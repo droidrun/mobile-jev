@@ -3,6 +3,7 @@
 import os
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -127,20 +128,29 @@ def isolate_user_configuration(tmp_path, monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
-def isolate_device_discovery(monkeypatch, request):
-    """Never enumerate real devices during unit tests."""
+def isolate_device_discovery(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Hide real inventory and refuse attachment unless a test supplies a fake."""
     if request.node.get_closest_marker("smoke"):
         return
     import importlib.util
-    from unittest.mock import AsyncMock
 
-    if importlib.util.find_spec("mobilerun") is None:
+    if importlib.util.find_spec("mobilerun_core") is None:
         return
-    from mobilerun.clients.portal import discovery
+    from mobilerun_core import AsyncMobilerun, LocalDevices
 
-    monkeypatch.setattr(discovery.adb, "list", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        discovery,
-        "discover_ios_device",
-        AsyncMock(side_effect=ValueError("No iOS device found")),
-    )
+    async def empty_inventory(*args: object, **kwargs: object) -> list[object]:
+        return []
+
+    async def no_ios(*args: object, **kwargs: object) -> NoReturn:
+        raise ValueError("No iOS device found")
+
+    async def refuse_attachment(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("unpatched device attachment in test")
+
+    monkeypatch.setattr(AsyncMobilerun, "list_devices", empty_inventory)
+    monkeypatch.setattr(AsyncMobilerun, "list_cloud_devices", empty_inventory)
+    monkeypatch.setattr(LocalDevices, "discover_ios", no_ios)
+    monkeypatch.setattr(LocalDevices, "ensure_portal_ready", refuse_attachment)
+    monkeypatch.setattr(AsyncMobilerun, "connect", refuse_attachment)

@@ -4,12 +4,12 @@ from llama_index.core.utils import get_tokenizer
 from pydantic import Field
 
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState
-from mobilerun_agents.agent.workflows.core.targets import (
+from mobilerun_agents.agent.workflows.core.utils.progress.counts import (
     cycle_visits,
     repeated_target,
-    target,
     unchanged_steps,
 )
+from mobilerun_agents.agent.workflows.core.utils.targets.labels import target
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import AgentConfig
 
@@ -64,7 +64,7 @@ class HistoryBlock(StateBlock[AgentState, str]):
         repeats = repeated_target(state.actions)
         if repeats >= self.config.repeat_warn_after:
             lines.append(
-                f"{latest.call.tool_name} on {target(latest, limit=None)} repeated {repeats}×"
+                f"{latest.action.name} on {target(latest, limit=None)} repeated {repeats}×"
                 " — it isn't working; try a different element or action"
             )
         fingerprint = state.current.fingerprint if state.current is not None else None
@@ -91,11 +91,11 @@ class HistoryBlock(StateBlock[AgentState, str]):
 
 
 def _action(record: ActionRecord) -> str:
-    index = record.call.tool_kwargs.get("index")
+    index = record.action.arguments.get("index")
     indexed = f" [{index}]" if type(index) is int else ""
     args = {
         key: value
-        for key, value in record.call.tool_kwargs.items()
+        for key, value in record.action.arguments.items()
         if key != "index" or not indexed
     }
     parameters = json.dumps(args, separators=(",", ":")) if args else ""
@@ -103,13 +103,13 @@ def _action(record: ActionRecord) -> str:
     status = "✓" if record.ok else "✗"
     summary = " ".join(record.summary[:120].split())
     return (
-        f"{record.call.tool_name}{indexed}{' ' + parameters if parameters else ''}"
+        f"{record.action.name}{indexed}{' ' + parameters if parameters else ''}"
         f"{' ' + label if label else ''} {status}{': ' + summary if summary else ''}"
     )
 
 
 def _last_action_note(last: ActionRecord) -> str:
-    name = last.call.tool_name
+    name = last.action.name
     label = target(last, limit=None)
     action = f"{name} on {label}" if label else name
     status = "✓" if last.ok else "✗"

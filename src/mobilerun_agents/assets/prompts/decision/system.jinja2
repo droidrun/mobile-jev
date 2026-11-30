@@ -11,7 +11,11 @@ You pick the next action on a phone screen from the supplied choices, to reach t
 - If the screen is still loading (e.g. right after opening an app, no app content is visible yet), choose `wait`.
 {% endif %}
 {% if can_type %}
-- To enter text, choose the field with `tap_element`, then choose `input_text` with the requested text. These are two separate actions.
+{% if 'tap_element' in available_tools %}
+- To enter text, choose the field with `tap_element`, then choose `type` with the requested text. These are two separate actions.
+{% else %}
+- To enter text, choose `type` with the requested text once the field is focused.
+{% endif %}
 {% elif 'delegate' in available_tools %}
 - If the next step requires typing into an input field, choose `delegate`.
 {% else %}

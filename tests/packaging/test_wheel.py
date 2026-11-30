@@ -64,7 +64,8 @@ def test_actual_wheel_and_sdist_resources(tmp_path):
     import tarfile
 
     with tarfile.open(sdist) as archive:
-        assert any(name.endswith("/CONTRIBUTING.md") for name in archive.getnames())
+        source_files = {name.split("/", 1)[-1] for name in archive.getnames()}
+        assert {"CHANGELOG.md", "CONTRIBUTING.md"} <= source_files
     subprocess.run([uv, "build", "--wheel", "--out-dir", str(rebuilt), str(sdist)], check=True)
     package = ROOT / "src/mobilerun_agents"
     expected = {

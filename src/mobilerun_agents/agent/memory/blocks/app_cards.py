@@ -34,7 +34,10 @@ class AppCardBlock(StateBlock[AgentState, str]):
 
     async def render(self, state: AgentState) -> str:
         snapshot = state.current
-        if snapshot is None or not (package := snapshot.ui.phone_state.get("packageName")):
+        if snapshot is None:
+            return ""
+        package = snapshot.ui.phone_state.get("packageName")
+        if not isinstance(package, str) or not package:
             return ""
         if package not in self._cache:
             self._cache[package] = await asyncio.to_thread(

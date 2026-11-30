@@ -24,8 +24,8 @@ from mobilerun_agents.config.user_config import (
     Profile,
     Reasoning,
     Vision,
-    profile_validation_message,
 )
+from mobilerun_agents.config.utils.validation.profile import profile_validation_message
 from mobilerun_agents.errors import UnknownModel
 
 from .configuration import PROVIDERS, VISION_MODES, load_config, pick, update_config

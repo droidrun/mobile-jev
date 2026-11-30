@@ -1,13 +1,13 @@
 import click
 import pytest
-from llama_index.core.tools import ToolSelection
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.models.screen import ScreenView
+from mobilerun_core import Action
 
 from mobilerun_agents.agent.events import Acted, Detail, Finished, Observed, Repaired, Subgoal
 from mobilerun_agents.agent.logs import ConsoleLog, configure_cli_logging
 from mobilerun_agents.agent.logs.memory import MemoryDetail
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
-from mobilerun_agents.agent.workflows.core.state import ActionRecord, Outcome
+from mobilerun_agents.agent.workflows.core.state import ActionRecord
 
 
 def redact(text):
@@ -25,10 +25,9 @@ def test_console_logs_event_values_with_single_line_messages(caplog):
                 step=1,
                 ok=True,
                 summary="typed fixture secret",
-                call=ToolSelection(
-                    tool_id="1", tool_name="input_text", tool_kwargs={"text": "fixture+secret"}
-                ),
-                before=StepSnapshot(ui=UIState([], "", "", {}, 0, 0)),
+                action=Action("input_text", {"text": "fixture+secret"}, "tool"),
+                call_id="1",
+                before=StepSnapshot(ui=ScreenView()),
             )
         )
     )
@@ -53,7 +52,7 @@ def test_cli_routes_debug_to_stderr_and_result_to_stdout(capsys):
 
 def test_agent_console_keeps_step_count_and_path(caplog, tmp_path):
     caplog.set_level("INFO", logger="mobilerun_agents.agent.logs.console")
-    finished = Finished(outcome=Outcome(success=True, reason="completed"), steps=1)
+    finished = Finished(steps=1)
     ConsoleLog(redact).finish(True, "done", finished, tmp_path)
 
     assert caplog.messages == [f"✓ done (1 step · {tmp_path})"]
@@ -77,9 +76,7 @@ def test_console_subgoal_shows_shared_step_progress(caplog):
 
 def test_console_finish_shows_shared_step_breakdown(caplog, tmp_path):
     caplog.set_level("INFO", logger="mobilerun_agents.agent.logs.console")
-    finished = Finished(
-        outcome=Outcome(success=True, reason="completed"), steps=16, planner_turns=10, budget=60
-    )
+    finished = Finished(steps=16, planner_turns=10, budget=60)
     ConsoleLog(redact).finish(True, "done", finished, tmp_path)
 
     assert caplog.messages == [f"✓ done (16/60 steps · 10 planner, 6 actions · {tmp_path})"]

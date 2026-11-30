@@ -20,7 +20,7 @@ def test_installed_agent_operates_local_device(real_env, android_sdk_for_smoke, 
     import sysconfig
     from pathlib import Path
 
-    from mobilerun.core.devices import AndroidDevice
+    from mobilerun_core import AsyncMobilerun
 
     import mobilerun_agents
     from mobilerun_agents import AgentOperator, MobileConfig
@@ -33,26 +33,17 @@ def test_installed_agent_operates_local_device(real_env, android_sdk_for_smoke, 
     )
 
     async def run():
-        device = AndroidDevice(serial=serial)
-        connected = False
-        try:
-            await device.connect()
-            connected = True
-            config = MobileConfig()
-            config.profiles["default"] = LLMProfile(provider=provider, model=model)
-            monkeypatch.setattr("mobilerun_agents.config.loader.ConfigLoader.load", lambda: config)
-            result = await device.do(
-                "Open the Settings app",
-                max_steps=3,
-                timeout=120,
-                operator=AgentOperator(),
-            )
-            assert result.success, result
-        finally:
+        config = MobileConfig()
+        config.profiles["default"] = LLMProfile(provider=provider, model=model)
+        monkeypatch.setattr("mobilerun_agents.config.loader.ConfigLoader.load", lambda: config)
+        async with AsyncMobilerun() as owner:
+            device = await owner.connect(serial, backend="local-android-adb")
             try:
-                if connected:
-                    await device.press_button("home")
+                result = await AgentOperator().do(
+                    device, "Open the Settings app", max_steps=3, timeout=120
+                )
+                assert result.success, result
             finally:
-                await device.close()
+                await device.key("home")
 
     asyncio.run(run())

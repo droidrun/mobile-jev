@@ -69,13 +69,13 @@ class TypeSafeDecisionModel:
             action = candidate.action
             label = f"action_{i}"
             if action.name == "complete":
-                label = "complete_success" if action.parameters["success"] else "complete_failure"
+                label = "complete_success" if action.arguments["success"] else "complete_failure"
             indices[label] = i
         criteria: dict[str, Any] = {
             label: {
                 "description": request.options[i].description,
                 "tool": request.options[i].action.name,
-                "parameters": request.options[i].action.parameters,
+                "parameters": dict(request.options[i].action.arguments),
                 **({"context": request.options[i].context} if request.options[i].context else {}),
             }
             for label, i in indices.items()

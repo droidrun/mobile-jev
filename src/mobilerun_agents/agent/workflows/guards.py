@@ -6,7 +6,7 @@ from typing import Literal
 from mobilerun_agents.config.user_config import AgentConfig
 
 from .core.state import AgentState
-from .core.targets import cycle_visits, repeated_target, unchanged_steps
+from .core.utils.progress.counts import cycle_visits, repeated_target, unchanged_steps
 
 
 @dataclass(frozen=True)

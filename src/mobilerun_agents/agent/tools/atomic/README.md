@@ -4,7 +4,7 @@
 
 **What belongs here / what doesn't:** Expand finite schemas and define special cases. Dispatch belongs to the registry.
 
-**Contents:** `__init__.py` — expansion entry point; `schema.py` — finite schema conversion; `exceptions.py` — special-case expansions.
+**Contents:** `__init__.py` — expansion entry point; `schema.py` — finite schema conversion; `exceptions.py` — special-case expansions; `scope.py` — classify exposed tool metadata for `Action.scope`.
 
 **Examples:** `await registry.atomic_tools()` creates one `tap_element` choice per element, four `swipe` directions, one `start_app` per installed app, and completion choices with free-form messages.
 

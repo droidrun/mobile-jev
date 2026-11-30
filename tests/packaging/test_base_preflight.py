@@ -1,97 +1,79 @@
 import importlib.util
 from inspect import signature
 from pathlib import Path
+from types import ModuleType
 
 import pytest
-from llama_index.core.llms.function_calling import FunctionCallingLLM
-from llama_index.core.memory import Memory
-from llama_index.llms.openai.responses import OpenAIResponses
-from llama_index.llms.openai_like import OpenAILike, OpenAILikeResponses
-from llama_index.llms.openrouter import OpenRouter
-from mobilerun.core.devices import Device
-from mobilerun.core.devices.components.wrapper import DeviceWrapper
-from mobilerun.core.extensions.actions import Action, Declaration
-from mobilerun.core.state.base import StateProvider
-from mobilerun.core.state.ui_state import UIState
-from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_preflight_reports_missing_and_accepts_complete_set(capsys):
+@pytest.fixture
+def preflight():
     spec = importlib.util.spec_from_file_location("preflight", ROOT / "scripts/check_base_api.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    modules = {"mobilerun.foo", "mobilerun.bar"}
-    assert mod.check_modules(modules, lambda name: name == "mobilerun.foo", "0.7.4") == 1
+    return mod
+
+
+def test_preflight_discovers_framework_and_core_imports(preflight, tmp_path):
+    (tmp_path / "consumer.py").write_text(
+        "from mobilerun.core.screen import ScreenProvider as View\n"
+        "from mobilerun_core import AsyncDevice, StaleElement\n"
+        "import mobilerun.core.runs as runs\n"
+        "from mobilerun_agents import AgentOperator\n"
+        "from .mobilerun_core import IgnoreMe\n"
+    )
+    assert preflight.required_imports(tmp_path) == {
+        ("mobilerun.core.screen", "ScreenProvider"),
+        ("mobilerun_core", "AsyncDevice"),
+        ("mobilerun_core", "StaleElement"),
+        ("mobilerun.core.runs", None),
+    }
+
+
+def test_preflight_reports_missing_exports_even_when_module_exists(preflight, capsys):
+    framework = ModuleType("mobilerun.core")
+    core = ModuleType("mobilerun_core")
+    core.AsyncDevice = object
+    imports = {("mobilerun.core", "Operator"), ("mobilerun_core", "AsyncDevice")}
+    modules = {framework.__name__: framework, core.__name__: core}
+
+    def load(name):
+        if name not in modules:
+            raise ModuleNotFoundError(name)
+        return modules[name]
+
+    assert preflight.check_imports(imports, load, "mobilerun 0.9.0 / mobilerun-core 1.13.0") == 1
     output = capsys.readouterr().err
-    assert "mobilerun 0.7.4 lacks required APIs" in output
-    assert "mobilerun.bar" in output
-    assert "base rework release" in output
-    assert mod.check_modules(modules, lambda name: True, "future") == 0
-
-
-@pytest.fixture
-def ui():
-    return UIState([], "", "", {}, 1, 1)
-
-
-def test_device_cloud_flag():
-    # agent/tools/registry.py:_invoke_device
-    assert type(Device()._is_cloud) is bool
-
-
-def test_device_unwrap():
-    # agent/tools/registry.py:_invoke_device, _route
-    device = Device()
-    assert device._unwrap() is device
-    assert DeviceWrapper(device)._unwrap() is device
-
-
-def test_device_state_cache_is_readable_and_writable(ui):
-    # agent/tools/registry.py:_invoke_device, _cached_ui, _target_summary
-    view = Device().state
-    assert view._current is None
-    view._current = ui
-    assert view.current is ui
-
-
-def test_device_can_resolve_state_provider():
-    # agent/tools/registry.py:_invoke_device, build_registry
-    # agent/tools/atomic/exceptions.py:_dimensions
-    # agent/action_selector/{llm,decision_model}/base.py: select
-    view = Device(state_provider_factory=lambda device, _options: StateProvider(device)).state
-    provider = view._resolved_provider
-    assert isinstance(provider, StateProvider)
-    assert isinstance(provider.capabilities, set)
-    assert type(provider.requires_coordinate_tools) is bool
-    assert type(provider.requires_active_contract_for_coords) is bool
-
-
-def test_compiled_action_carries_a_pydantic_argument_schema():
-    # agent/tools/registry.py:_route, ToolRegistry.validate
-    async def action(index: int) -> None:
-        return None
-
-    schema = Action.compile("device", "test_action", action, Declaration())._arguments
-    assert issubclass(schema, BaseModel)
-    assert schema.model_validate({"index": 1}).model_dump() == {"index": 1}
+    assert "mobilerun.core.Operator" in output
+    assert "mobilerun_core.AsyncDevice" not in output
+    framework.Operator = object
+    assert preflight.check_imports(imports, load, "paired versions") == 0
 
 
 def test_adapter_accepts_single_tool_request_options():
-    # agent/action_selector/llm/calls.py:achat
+    module = pytest.importorskip("llama_index.core.llms.function_calling")
     options = {"chat_history": [], "allow_parallel_tool_calls": False, "tool_required": True}
-    prepare = signature(FunctionCallingLLM._prepare_chat_with_tools_compat)
+    prepare = signature(module.FunctionCallingLLM._prepare_chat_with_tools_compat)
     assert options.keys() <= prepare.parameters.keys()
     prepare.bind(object(), [], **options)
 
 
 def test_memory_estimator_accepts_message_input():
-    # agent/memory/memory.py:_RunMemory._estimate_token_count; agent/logs/memory.py:report_memory
-    signature(Memory._estimate_token_count).bind(object(), [])
+    module = pytest.importorskip("llama_index.core.memory")
+    signature(module.Memory._estimate_token_count).bind(object(), [])
 
 
-@pytest.mark.parametrize("adapter", [OpenAIResponses, OpenAILike, OpenAILikeResponses, OpenRouter])
-def test_openai_adapter_accepts_async_credential_selector(adapter):
-    # agent/action_selector/llm/models.py:_Responses, _Chat, _CompatibleResponses, _Router
+@pytest.mark.parametrize(
+    ("module_name", "class_name"),
+    [
+        ("llama_index.llms.openai.responses", "OpenAIResponses"),
+        ("llama_index.llms.openai_like", "OpenAILike"),
+        ("llama_index.llms.openai_like", "OpenAILikeResponses"),
+        ("llama_index.llms.openrouter", "OpenRouter"),
+    ],
+)
+def test_openai_adapter_accepts_async_credential_selector(module_name, class_name):
+    adapter = getattr(pytest.importorskip(module_name), class_name)
     signature(adapter._get_credential_kwargs).bind(object(), True)

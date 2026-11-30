@@ -9,19 +9,15 @@ from uuid import uuid4
 from llama_index.core.base.llms.types import ChatMessage, ChatResponse, ImageBlock, TextBlock
 from llama_index.core.memory import Memory
 from llama_index.core.tools import ToolSelection
-from mobilerun.core.devices import Device
+from mobilerun_core import AsyncDevice
 from workflows import Context
 
-from mobilerun_agents.agent.action_selector.base import (
-    ActionSelector,
-    NativeToolAPI,
-    Selection,
-    previous_action_feedback,
-    screenshot_bytes,
-)
+from mobilerun_agents.agent.action_selector.base import ActionSelector, NativeToolAPI, Selection
 from mobilerun_agents.agent.logs.memory import report_memory
 from mobilerun_agents.agent.memory import read_memory
-from mobilerun_agents.agent.tools.helpers import visual_tool_names
+from mobilerun_agents.agent.tools.atomic import is_native_tool
+from mobilerun_agents.agent.tools.helpers import coordinate_pairs, visual_tool_names
+from mobilerun_agents.agent.tools.helpers.elements import tap_eligible
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.loader import ConfigLoader
@@ -29,7 +25,7 @@ from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import AgentConfig, Vision
 
 from .calls import InvalidResponse
-from .image import prepare_image
+from .image import ModelImage
 from .models import Capabilities
 from .parsing import (
     ToolCallParseResult,
@@ -63,51 +59,102 @@ class LLMSelector(ActionSelector):
         self._config = config
 
     async def select(
-        self, ctx: Context[AgentState], device: Device, memory: Memory, registry: ToolRegistry
+        self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry
     ) -> Selection:
         state = await ctx.store.get_state()
         snapshot = state.current
         if snapshot is None:
             raise ValueError("Selection requires a current observation")
+        snapshot, live = await self._selection_screen(
+            ctx, snapshot, registry, vision=self.vision != "off"
+        )
         ui = snapshot.ui
-        coordinates, indexed = visual_tool_names(registry.tools())
+        coordinates, indexed = visual_tool_names(
+            member for member in registry.tools() if is_native_tool(member)
+        )
         exclude: set[str] = set()
-        if self.vision == "off":
+        vision_screen = live if self.vision != "off" else None
+        image = await asyncio.to_thread(
+            ModelImage.from_screen,
+            vision_screen,
+            self._image_limits,
+        )
+        screenshot_only = self.vision == "only" or not device.state_provider.tree_supported
+        geometry = image.geometry
+        if (
+            vision_screen is None
+            or geometry.input_size is None
+            or (image.data is None and (screenshot_only or not ui.elements))
+        ):
             exclude |= coordinates
-        if self.vision == "only" or not ui.elements:
+        if screenshot_only or not ui.elements or live is None:
             exclude |= indexed
+        tap_indices = {
+            row.index for row in ui.elements if tap_eligible(row, ui.geometry.input_size)
+        }
+        if not tap_indices:
+            exclude.add("tap_element")
         tools = registry.tools(exclude)
         by_name = {member.metadata.get_name(): member for member in tools}
-        data = None if self.vision == "off" else await screenshot_bytes(ctx, snapshot, device)
-        coordinate_provider = device.state._resolved_provider.requires_coordinate_tools
-        screenshot_only = self.vision == "only" or coordinate_provider
-        image = await asyncio.to_thread(
-            prepare_image, ui, coordinate_provider, self._image_limits, data
-        )
         config = self.config
         decision = config.decision
         system = render_prompt(
             config.system_prompt,
-            platform=device.platform,
+            platform=device.info().platform,
             native_tools=self.supports_native_tool_calls,
             parallel_tools=config.parallel_tools,
             screenshot_only=screenshot_only,
             vision=image.data is not None,
             tool_descriptions="\n".join(
-                f"{n}: {a.metadata.description} {a.metadata.fn_schema_str}"
+                f"{n}: {a.metadata.description} "
+                f"{json.dumps(a.metadata.get_parameters_dict(), ensure_ascii=False)}"
                 for n, a in by_name.items()
             ),
             available_tools=set(by_name),
         )
-        screen = "" if self.vision == "only" else ui.formatted_text
+        screen = "" if screenshot_only else ui.formatted_text
+        if non_targets := {f"{row.index}." for row in ui.elements if row.index not in tap_indices}:
+            screen = "\n".join(
+                f"- {line.partition(' ')[2]}" if line.partition(" ")[0] in non_targets else line
+                for line in screen.split("\n")
+            )
+        if (
+            image.data is not None
+            and geometry != ui.geometry
+            and not screenshot_only
+            and ui.elements
+        ):
+            # Keep indices and labels but omit bounds from the other coordinate space.
+            lines = ["Current UI elements (bounds omitted):"]
+            for row in ui.elements:
+                label = (
+                    ""
+                    if ui.opaque
+                    else " ".join(
+                        part
+                        for part in (
+                            row.class_name,
+                            row.resource_id,
+                            f"isChecked={row.checked}" if row.checked is not None else "",
+                            row.label,
+                        )
+                        if part
+                    )
+                )
+                prefix = f"{row.index}." if row.index in tap_indices else "-"
+                lines.append(f"{prefix} {label or '***'}")
+            screen = "\n".join(lines)
         if image.data:
+            width, height = geometry.model_size or geometry.input_size or (0, 0)
             screen = render_prompt(
                 "assets/prompts/llm/model_screen.jinja2",
                 state=screen,
                 screenshot_only=screenshot_only,
-                width=image.width,
-                height=image.height,
-                normalized=image.normalized,
+                width=width,
+                height=height,
+                normalized=geometry.normalized,
+                has_coordinate_tools=bool(coordinates.intersection(by_name)),
+                has_indexed_tools=bool(indexed.intersection(by_name)),
             )
         text = render_prompt(
             decision.llm_request_prompt,
@@ -118,7 +165,7 @@ class LLMSelector(ActionSelector):
             repair=state.repair,
         )
         text = text or "Current screen unavailable."
-        if previous := previous_action_feedback(state):
+        if previous := self._previous_action_feedback(state):
             text = f"{previous}\n{text}"
         user = ChatMessage(role="user", content=text)
         if image.data:
@@ -163,40 +210,59 @@ class LLMSelector(ActionSelector):
             raise InvalidResponse(error)
         calls: list[ToolSelection] = []
         for call in parsed.calls:
-            member = by_name.get(call.name)
+            name = call.action.name
+            member = by_name.get(name)
             try:
-                if member is None or member.metadata.fn_schema is None or call.error:
+                if member is None or call.error:
                     raise ValueError
-                schema = member.metadata.fn_schema
                 argument_schema = member.metadata.get_parameters_dict()
-                typed_output = call.name == "complete" and "output" in schema.model_fields
+                fields = argument_schema.get("properties", {}).keys()
+                typed_output = name == "complete" and "output" in fields
                 if typed_output:
                     # Decode the container here; the workflow owns validation of its contents.
                     argument_schema["properties"] = {
                         **argument_schema["properties"],
                         "output": {"anyOf": [{"type": "object"}, {"type": "null"}]},
                     }
-                call.parameters = coerce_arguments(
+                arguments = coerce_arguments(
                     argument_schema,
-                    call.parameters,
+                    call.action.arguments,
                     textual=not self.supports_native_tool_calls,
                 )
-                if call.parameters.keys() - schema.model_fields.keys():
+                if arguments.keys() - fields:
+                    raise ValueError
+                if name == "tap_element" and arguments.get("index") not in tap_indices:
                     raise ValueError
                 dispatch_arguments = (
-                    {name: value for name, value in call.parameters.items() if name != "output"}
+                    {key: value for key, value in arguments.items() if key != "output"}
                     if typed_output
-                    else call.parameters
+                    else arguments
                 )
-                schema.model_validate_json(json.dumps(dispatch_arguments), strict=True)
-                image.to_device(call, schema.model_fields.keys())
+                call_id = call.call_id or f"call_{uuid4().hex}"
+                if (
+                    registry.validate(
+                        ToolSelection(
+                            tool_id=call_id, tool_name=name, tool_kwargs=dispatch_arguments
+                        )
+                    )
+                    is not None
+                ):
+                    raise ValueError
+                if name in coordinates:
+                    for x, y in coordinate_pairs(fields):
+                        px, py = arguments.get(x), arguments.get(y)
+                        if px is None or py is None:
+                            continue
+                        if type(px) is not int or type(py) is not int:
+                            raise ValueError("Expected integer coordinates")
+                        arguments[x], arguments[y] = geometry.to_device(px, py)
             except (KeyError, ValueError, TypeError):
                 raise InvalidResponse(error) from None
             calls.append(
                 ToolSelection(
-                    tool_id=call.call_id or f"call_{uuid4().hex}",
-                    tool_name=call.name,
-                    tool_kwargs=call.parameters,
+                    tool_id=call_id,
+                    tool_name=name,
+                    tool_kwargs=arguments,
                 )
             )
         if not config.parallel_tools and len(calls) != 1:

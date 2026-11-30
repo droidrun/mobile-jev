@@ -75,7 +75,7 @@ assert "Read the battery" in render_prompt("assets/prompts/llm/selection_request
         (["agent", "providers", "add", "--help"], ("--api-key-stdin",)),
         (["agent", "profiles", "add", "--help"], ("--model", "--reasoning", "--min-confidence")),
         (["agent", "configure", "--help"], ("--selector", "--planner", "--executor", "--delegate")),
-        (["agent", "run", "--help"], ("--steps", "--setup", "--vision")),
+        (["agent", "run", "--help"], ("--steps", "--setup", "--vision", "--agent-config", "--yes")),
         (["macro-agent", "--help"], ("replay",)),
     ],
 )
@@ -87,7 +87,8 @@ def test_installed_cli_help_from_empty_cwd(args, expected, tmp_path):
         "def blocked(*args, **kwargs): raise AssertionError('network or child process during help')\n"
         "socket.socket.connect = blocked\n"
         "socket.create_connection = blocked\n"
-        "subprocess.Popen = blocked\n"
+        # Preserve Popen as a type: the core emulator references Popen[bytes].
+        "subprocess.Popen.__init__ = blocked\n"
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(tmp_path)

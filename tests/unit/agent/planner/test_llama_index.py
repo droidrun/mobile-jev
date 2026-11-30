@@ -1,3 +1,5 @@
+import base64
+import json
 import re
 
 import pytest
@@ -5,20 +7,29 @@ from llama_index.core.base.llms.types import ImageBlock, ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, MockLLM
 from llama_index.core.memory import InsertMethod
 from llama_index.core.utils import get_tokenizer
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
+from mobilerun.models.screen import ModelGeometry, ScreenView
+from mobilerun.utils.redaction import Redactor
 from pydantic import PrivateAttr
 from workflows import Context, Workflow, step
+from workflows.context.serializers import JsonSerializer
 from workflows.events import StartEvent, StopEvent
 
+from mobilerun_agents.agent.action_selector.base import ActionSelector
 from mobilerun_agents.agent.action_selector.llm.models import Capabilities
+from mobilerun_agents.agent.memory.blocks.last_subgoal import LastSubgoalBlock
 from mobilerun_agents.agent.memory.blocks.notes import NotesBlock
-from mobilerun_agents.agent.memory.blocks.subgoals import LastSubgoalBlock, SubgoalHistoryBlock
-from mobilerun_agents.agent.memory.memory import build_planner_memory
+from mobilerun_agents.agent.memory.blocks.subgoals import SubgoalHistoryBlock
+from mobilerun_agents.agent.memory.memory import RunMemory
 from mobilerun_agents.agent.planner import Finish, LlamaIndexPlanner, Plan
-from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
-from mobilerun_agents.agent.workflows.core.state import PlanningState, SubgoalResult
-from mobilerun_agents.config.user_config import MobileConfig
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
+from mobilerun_agents.agent.workflows.core.state import PlanningState, SubgoalResult, TerminalStatus
+from mobilerun_agents.agent.workflows.planning import PlanningWorkflow
+from mobilerun_agents.agent.workflows.resources import RunSession, run_resources
+from mobilerun_agents.config.user_config import MobileConfig, ToolsConfig
+from tests.unit.device_fixtures import FakeDriver, fake_device
 
 
 class PlanningProbe(Workflow):
@@ -55,6 +66,11 @@ class Replies(MockLLM):
         return chunks()
 
 
+class NoSubgoalSelector(ActionSelector):
+    async def select(self, ctx, device, memory, registry):
+        pytest.fail("A complete planner turn must not run a child")
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
@@ -62,7 +78,7 @@ def anyio_backend():
 
 @pytest.fixture
 async def memory():
-    memory = build_planner_memory(MobileConfig(), PlanningState(), "android")
+    memory = RunMemory.for_planner(MobileConfig(), PlanningState(), "android")
     yield memory
     await memory.aclose()
 
@@ -174,39 +190,86 @@ async def test_last_planner_turn_repairs_blank_failure_message(memory):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("vision", [True, False])
-async def test_llm_gets_path_backed_screenshot_if_it_supports_vision(
-    tmp_path, monkeypatch, vision, memory
+@pytest.mark.parametrize(
+    "vision, protection", [(False, None), (True, None), (True, "secure"), (True, "tainted")]
+)
+async def test_planning_turn_uses_only_unprotected_live_images(
+    monkeypatch, vision, protection, memory
 ):
-    path = tmp_path / "screen.png"
-    path.write_bytes(b"fake screenshot payload")
     monkeypatch.setattr(
         "mobilerun_agents.agent.planner.llama_index.adapter_capabilities",
         lambda llm: Capabilities(vision=vision),
     )
-    ctx = Context[PlanningState](PlanningProbe())
-    await ctx.store.set_state(
-        PlanningState(
-            goal="Check the battery",
-            current=StepSnapshot(
-                ui=UIState([], "Battery 100%", "", {}, 100, 100), screenshot=ImageBlock(path=path)
-            ),
-            results=[
-                SubgoalResult(
-                    subgoal="Read battery", success=True, message="Done", reason="complete"
-                )
-            ],
-        )
-    )
     llm = Replies()
-    await LlamaIndexPlanner(llm).plan(ctx, memory)
-    messages, _ = llm._requests[0]
-    assert (
-        "Verify executor results against the current screen and screenshot" in messages[0].content
+    llm._calls = [("complete", {"success": True, "message": "Battery at 100%"})]
+    planner = LlamaIndexPlanner(llm)
+    driver = FakeDriver()
+    redactor = Redactor()
+    if protection == "secure":
+        driver.ui_tree["a11y_tree"][0]["isPassword"] = True
+    elif protection == "tainted":
+        redactor.mark_sensitive()
+    async with fake_device(driver=driver) as device:
+        screen = StepScreen(ScreenProvider(device, redactor=redactor))
+        registry = ToolRegistry.from_tools(
+            device, [], ToolsConfig(), screen=screen, redactor=redactor
+        )
+        session = RunSession(device, screen, registry, None, redactor)
+        flow = PlanningWorkflow(
+            planner, NoSubgoalSelector(), resource_manager=await run_resources(session, memory)
+        )
+        handler = flow.run(goal="Check the battery")
+        assert (await handler).status.success
+
+        state = await handler.ctx.store.get_state()
+        assert state.current is not None
+        live = screen.current(state.current)
+        assert live is not None
+        assert any(name == "screenshot" for name, _, _ in driver.calls) is vision
+        ((messages, _),) = llm._requests
+        assert state.current.ui.formatted_text in messages[-1].content
+        assert all(
+            not isinstance(block, ImageBlock) for msg in messages[:-1] for block in msg.blocks
+        )
+        images = [block for block in messages[-1].blocks if isinstance(block, ImageBlock)]
+        if vision and protection is None:
+            (image,) = images
+            assert image.path is None and live.screenshot is not None
+            with image.resolve_image() as stream:
+                assert stream.read() == live.screenshot
+
+            serializer = JsonSerializer()
+            payload = json.dumps(handler.ctx.to_dict(serializer=serializer))
+            restored = Context.from_dict(flow, json.loads(payload), serializer=serializer)
+            restored_state = await restored.store.get_state()
+            assert base64.b64encode(live.screenshot).decode() not in payload
+            assert "screenshot" not in state.current.model_dump()
+            assert restored_state.current.ui.model_dump() == state.current.ui.model_dump()
+            assert screen.current(restored_state.current) is None
+        else:
+            assert not images
+
+
+@pytest.mark.anyio
+async def test_text_planner_does_not_read_pixels_from_a_bound_screen(monkeypatch, memory):
+    # The default mock model is text-only, but a caller can bind a shared screen with pixels.
+    async with fake_device() as device:
+        screen = StepScreen(ScreenProvider(device))
+        snapshot = await screen.observe(screenshot=True)
+    live = screen.current(snapshot)
+    assert live is not None and live.screenshot is not None
+
+    def fail_on_read(_):
+        pytest.fail("A text-only planner must not read bound pixels")
+
+    monkeypatch.setattr(type(live), "screenshot", property(fail_on_read), raising=False)
+    ctx = Context[PlanningState](PlanningProbe())
+    await ctx.store.set_state(PlanningState(goal="Check the battery", current=snapshot))
+    llm = Replies()
+    llm._calls = [("complete", {"success": True, "message": "Battery at 100%"})]
+    assert await LlamaIndexPlanner(llm).with_screen(live).plan(ctx, memory) == Finish(
+        True, "Battery at 100%"
     )
-    assert "Battery 100%" in messages[-1].content
-    images = [block for block in messages[-1].blocks if isinstance(block, ImageBlock)]
-    assert [image.path for image in images] == ([path] if vision else [])
 
 
 @pytest.mark.anyio
@@ -217,7 +280,7 @@ async def test_planner_config_orders_blocks_and_keeps_findings_in_goal():
     llm = Replies()
     llm._calls = [("complete", {"success": True, "message": "Done"})]
     config = MobileConfig(memory={"planner": {"blocks": ["goal", "setup"]}})
-    memory = build_planner_memory(config, state, "android")
+    memory = RunMemory.for_planner(config, state, "android")
     try:
         await LlamaIndexPlanner(llm).plan(ctx, memory)
     finally:
@@ -242,17 +305,20 @@ async def test_planner_request_renders_default_memory_order(insert_method):
         executor="llm",
         notes=["Phone battery: 100%"],
         results=[
-            SubgoalResult(subgoal="Open settings", success=True, message="Done", reason="complete"),
-            SubgoalResult(subgoal="Read battery", success=True, message="100%", reason="complete"),
+            SubgoalResult(
+                subgoal="Open settings",
+                status=TerminalStatus(success=True, message="Done", reason="complete"),
+            ),
+            SubgoalResult(
+                subgoal="Read battery",
+                status=TerminalStatus(success=True, message="100%", reason="complete"),
+            ),
         ],
         current=StepSnapshot(
-            ui=UIState(
-                [],
-                "Battery 100%",
-                "",
-                {"packageName": "settings", "activityName": "Battery"},
-                100,
-                100,
+            ui=ScreenView(
+                formatted_text="Battery 100%",
+                phone_state={"packageName": "settings", "activityName": "Battery"},
+                geometry=ModelGeometry(input_size=(100, 100)),
             )
         ),
     )
@@ -260,7 +326,7 @@ async def test_planner_request_renders_default_memory_order(insert_method):
     await ctx.store.set_state(state)
     llm = Replies()
     llm._calls = [("set_plan", {"subgoals": ["Read tablet"]})]
-    memory = build_planner_memory(
+    memory = RunMemory.for_planner(
         MobileConfig(memory={"insert_method": insert_method}), state, "android"
     )
     try:
@@ -288,7 +354,9 @@ async def test_planner_request_renders_default_memory_order(insert_method):
 async def test_planner_blocks_render_latest_result_and_bounded_history():
     def result(subgoal, message="Done", **screen):
         return SubgoalResult(
-            subgoal=subgoal, success=True, message=message, reason="complete", **screen
+            subgoal=subgoal,
+            status=TerminalStatus(success=True, message=message, reason="complete"),
+            **screen,
         )
 
     state = PlanningState(
@@ -326,7 +394,7 @@ async def test_planner_blocks_render_latest_result_and_bounded_history():
 @pytest.mark.anyio
 async def test_planner_first_turn_renders_pinned_memory_under_token_pressure():
     state = PlanningState(goal="Check battery")
-    memory = build_planner_memory(MobileConfig(memory={"token_limit": 1}), state, "android")
+    memory = RunMemory.for_planner(MobileConfig(memory={"token_limit": 1}), state, "android")
     try:
         (message,) = await memory.aget(state=state)
         assert "Goal: Check battery" in message.content
@@ -343,15 +411,15 @@ async def test_planner_sends_device_context_only_in_step():
         results=[
             SubgoalResult(
                 subgoal="Open settings",
-                success=True,
-                message="Done",
-                reason="complete",
+                status=TerminalStatus(success=True, message="Done", reason="complete"),
                 before_screen=("settings", "Main"),
                 after_screen=("settings", "Battery"),
             )
         ],
         current=StepSnapshot(
-            ui=UIState([], "Battery screen", "", {}, 100, 100),
+            ui=ScreenView(
+                formatted_text="Battery screen", geometry=ModelGeometry(input_size=(100, 100))
+            ),
             device_context=[ContextItem(source="battery", kind="status", data={"level": 63})],
         ),
     )
@@ -359,7 +427,7 @@ async def test_planner_sends_device_context_only_in_step():
     await ctx.store.set_state(state)
     llm = Replies()
     llm._calls = [("set_plan", {"subgoals": ["Read battery"]})]
-    memory = build_planner_memory(MobileConfig(), state, "android")
+    memory = RunMemory.for_planner(MobileConfig(), state, "android")
     try:
         await LlamaIndexPlanner(llm).bind(None, None).plan(ctx, memory)
     finally:

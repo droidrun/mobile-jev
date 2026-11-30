@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
+from mobilerun.core.screen import ScreenProvider
+from mobilerun.models.screen import ScreenView
+from mobilerun_core import Action
 from PIL import Image
 
 import mobilerun_agents.agent.action_selector.decision_model.typesafe as typesafe_module
@@ -19,9 +22,9 @@ from mobilerun_agents.agent.action_selector.decision_model.base import (
 )
 from mobilerun_agents.agent.action_selector.decision_model.typesafe import TypeSafeDecisionModel
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
-from mobilerun_agents.agent.action_selector.llm.parsing import ToolCall
-from mobilerun_agents.agent.tools.base import tool
-from mobilerun_agents.agent.tools.registry import build_registry
+from mobilerun_agents.agent.tools.declarations.decorator import tool
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.user_config import (
     AgentConfig,
@@ -30,7 +33,13 @@ from mobilerun_agents.config.user_config import (
     ToolsConfig,
 )
 from tests.unit.agent.action_selector.fixtures import Turn
-from tests.unit.device_fixtures import fake_tools
+from tests.unit.device_fixtures import FakeDriver, fake_device
+
+
+def _turn(goal="Test"):
+    device = fake_device()
+    registry = ToolRegistry.from_tools(device, (), ToolsConfig(), native_names={"wait"})
+    return Turn(goal, device=device, registry=registry, snapshot=StepSnapshot(ui=ScreenView()))
 
 
 @pytest.fixture
@@ -56,7 +65,7 @@ def sdk(monkeypatch):
 
 def request(**kwargs):
     options = kwargs.pop(
-        "options", (ActionCandidate(ToolCall("click", {"index": 7}), "Click Battery"),)
+        "options", (ActionCandidate(Action("click", {"index": 7}, "tool"), "Click Battery"),)
     )
     return DecisionInput(goal="Battery", instructions="Choose", options=options, **kwargs)
 
@@ -85,8 +94,8 @@ def test_schema_candidate_sends_tool_description_as_context(sdk):
         """Scroll: down swipes the finger up."""
 
     client, _, _ = sdk
-    turn = Turn("Scroll")
-    turn.registry = build_registry(turn.device, [scroll], ToolsConfig())
+    turn = _turn("Scroll")
+    turn.registry = ToolRegistry.from_tools(turn.device, [scroll], ToolsConfig(), native_names=())
     asyncio.run(
         turn.select(DecisionSelector(TypeSafeDecisionModel(), "off", exclude={"complete", "wait"}))
     )
@@ -97,8 +106,7 @@ def test_schema_candidate_sends_tool_description_as_context(sdk):
 
 def test_wait_tool_describes_loading_in_jev_and_llm_choices(sdk):
     client, _, _ = sdk
-    turn = Turn("Open the app")
-    turn.registry = build_registry(turn.device, [], ToolsConfig())
+    turn = _turn("Open the app")
     asyncio.run(turn.select(DecisionSelector(TypeSafeDecisionModel(), "off", exclude={"complete"})))
     description = "Wait for the screen to finish loading or changing."
     criteria = client.system_one.call_args.kwargs["questions"]["action"].criteria
@@ -113,7 +121,7 @@ def test_abstention_and_low_confidence(sdk, choice, confidence):
     client.system_one.return_value.choices["action"] = SimpleNamespace(
         choice=choice, confidence=confidence
     )
-    turn = Turn()
+    turn = _turn()
     selection = asyncio.run(
         turn.select(DecisionSelector(TypeSafeDecisionModel(), "off", min_confidence=0.7))
     )
@@ -151,7 +159,7 @@ def test_completion_works_without_discrete_options_and_is_validated_at_sdk_bound
 ):
     client, _, _ = sdk
     client.system_one.return_value.choices["action"].choice = choice
-    turn = Turn("Finish")
+    turn = _turn("Finish")
     selector = DecisionSelector(TypeSafeDecisionModel(), "off", exclude={"wait"})
     result = asyncio.run(turn.select(selector))
     assert result.calls[0].tool_kwargs["success"] is success
@@ -170,7 +178,7 @@ def test_jev_always_offers_abstain_even_with_an_extra_option(sdk):
     client, _, _ = sdk
     decision = asyncio.run(
         TypeSafeDecisionModel().decide(
-            request(options=(ActionCandidate(ToolCall("delegate"), "Delegate"),))
+            request(options=(ActionCandidate(Action("delegate", {}, "tool"), "Delegate"),))
         )
     )
     assert decision.option_index == 0
@@ -229,7 +237,7 @@ def test_located_target_is_scaled_out_of_image_padding(sdk):
         model.decide(
             request(
                 screenshot=output.getvalue(),
-                options=(ActionCandidate(ToolCall("tap"), "Tap", (100, 2400)),),
+                options=(ActionCandidate(Action("tap", {}, "device"), "Tap", (100, 2400)),),
             )
         )
     )
@@ -253,7 +261,7 @@ def test_out_of_range_sdk_box_coordinate_is_repairable(sdk):
             TypeSafeDecisionModel().decide(
                 request(
                     screenshot=output.getvalue(),
-                    options=(ActionCandidate(ToolCall("tap"), "Tap", (100, 100)),),
+                    options=(ActionCandidate(Action("tap", {}, "device"), "Tap", (100, 100)),),
                 )
             )
         )
@@ -278,7 +286,7 @@ async def test_out_of_range_option_is_repairable(index):
     selector = DecisionSelector(Model(lambda _: Decision(option_index=index)), "off", config=config)
 
     with pytest.raises(InvalidResponse, match="Empty response content"):
-        await Turn().select(selector)
+        await _turn().select(selector)
 
 
 @pytest.mark.parametrize(
@@ -292,7 +300,13 @@ async def test_bad_located_point_is_repairable(point, confidence):
         return Decision(option_index=index, point=point, confidence=confidence)
 
     selector = DecisionSelector(Model(answer, locates_points=True), "only", min_confidence=0.7)
-    turn = Turn(tools=fake_tools("tap"), screenshot=b"fake screenshot")
+    device = fake_device(driver=FakeDriver())
+    screen = StepScreen(ScreenProvider(device))
+    snapshot = await screen.observe(screenshot=True)
+    registry = ToolRegistry.from_tools(
+        device, (), ToolsConfig(), screen=screen, native_names={"tap"}
+    )
+    turn = Turn(device=device, registry=registry, snapshot=snapshot)
 
     with pytest.raises(InvalidResponse, match="Invalid arguments"):
         await turn.select(selector)
@@ -315,7 +329,7 @@ async def test_selection_uses_current_config_unless_explicit(
     override = MobileConfig(agent=AgentConfig(decision=DecisionConfig(min_confidence=0.8)))
 
     with ConfigLoader.override(override):
-        assert (await Turn().select(selector)).abstained is abstains
+        assert (await _turn().select(selector)).abstained is abstains
 
 
 @pytest.mark.timeout(5)
@@ -336,5 +350,5 @@ async def test_selection_uses_config_timeout_unless_explicit():
 
     with ConfigLoader.override(override):
         with pytest.raises(TimeoutError):
-            await Turn().select(default)
-        assert (await Turn().select(explicit)).calls[0].tool_name == "wait"
+            await _turn().select(default)
+        assert (await _turn().select(explicit)).calls[0].tool_name == "wait"

@@ -7,10 +7,10 @@ from threading import Lock
 from uuid import UUID, uuid4
 
 from filelock import FileLock
-from mobilerun.config.user_config import TelemetryConfig
 from posthog import Posthog
 
 from mobilerun_agents.config.settings import get_agent_settings
+from mobilerun_agents.config.user_config import TelemetryConfig
 
 _log = logging.getLogger(__name__)
 _posthog: Posthog | None = None

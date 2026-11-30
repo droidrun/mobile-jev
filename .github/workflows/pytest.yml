@@ -28,6 +28,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python3 scripts/prepare_split_env.py --base-version 0.7.4 --env .venv --extras dev,langfuse
+      - run: uv venv --python ${{ matrix.python }} .venv
+      - run: uv build --wheel
+      - name: Install the add-on wheel with the paired framework and core releases
+        run: |
+          wheels=(dist/*.whl)
+          uv pip install --python .venv/bin/python \
+            "${wheels[0]}[dev,langfuse]"
       - run: .venv/bin/python scripts/check_base_api.py
       - run: .venv/bin/python -m pytest tests -q
+      - run: .venv/bin/python -m mypy src

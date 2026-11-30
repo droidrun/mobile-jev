@@ -4,12 +4,13 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, List, Optional, Tuple
 
 from llama_index.core.base.llms.types import ChatMessage, ToolCallBlock
 from mobilerun.models.context import JSONValue
+from mobilerun_core import Action
 from pydantic import FiniteFloat, TypeAdapter, ValidationError
 
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
@@ -44,12 +45,11 @@ _TOOL_CALL_MARKUP_RE = re.compile(
 _CANONICAL_BLOCK_TAGS = ("<invoke", "</invoke", "<parameter", "</parameter")
 
 
-@dataclass
+@dataclass(frozen=True)
 class ToolCall:
     """A parsed tool invocation from the LLM response."""
 
-    name: str
-    parameters: dict[str, JSONValue] = field(default_factory=dict)
+    action: Action
     error: Optional[str] = None
     # Native tool calls carry the provider's id for matching results.
     call_id: Optional[str] = None
@@ -143,7 +143,7 @@ def _parse_tool_call_block(block: str) -> List[ToolCall]:
                 return []
             params[param_name] = param.text or ""
 
-        calls.append(ToolCall(name=name, parameters=params))
+        calls.append(ToolCall(Action(name, params, "tool")))
     return calls
 
 
@@ -260,17 +260,18 @@ def _wire_argument(
 
 
 def coerce_arguments(
-    schema: Mapping[str, Any], raw: Mapping[str, JSONValue], textual: bool = True
+    schema: Mapping[str, Any], raw: Mapping[str, object], textual: bool = True
 ) -> dict[str, JSONValue]:
     """Decode wire values against this action's advertised argument schema only."""
     properties = schema.get("properties", {})
     try:
-        if not set(schema.get("required", ())) <= raw.keys():
+        arguments = _ARGUMENTS.validate_python(dict(raw), strict=True)
+        if not set(schema.get("required", ())) <= arguments.keys():
             raise ValueError
         normalize = _wire_argument if textual else _argument
         return {
             key: normalize(properties[key], value, schema.get("$defs", {}))
-            for key, value in raw.items()
+            for key, value in arguments.items()
         }
     except (ValueError, KeyError):
         raise InvalidResponse(
@@ -300,8 +301,8 @@ def _to_tool_call(block: ToolCallBlock) -> ToolCall:
         )
     except ValidationError:
         return ToolCall(
-            name=name,
+            action=Action(name, {}, "tool"),
             error=render_prompt("assets/prompts/llm/invalid_arguments.jinja2"),
             call_id=call_id,
         )
-    return ToolCall(name=name, parameters=parameters, call_id=call_id)
+    return ToolCall(Action(name, parameters, "tool"), call_id=call_id)

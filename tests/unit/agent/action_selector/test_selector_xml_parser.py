@@ -83,7 +83,7 @@ class SelectorXmlParserTest(unittest.TestCase):
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(len(result.calls), 1)
         self.assertEqual(
-            result.calls[0].parameters,
+            result.calls[0].action.arguments,
             {"text": '<span title="DSML">literal payload</span>'},
         )
 
@@ -100,7 +100,7 @@ class SelectorXmlParserTest(unittest.TestCase):
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(len(result.calls), 1)
         self.assertEqual(
-            result.calls[0].parameters,
+            result.calls[0].action.arguments,
             {"text": "before <｜DSML｜tool_calls>literal</｜DSML｜tool_calls> after"},
         )
 
@@ -133,7 +133,7 @@ class SelectorXmlParserTest(unittest.TestCase):
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(len(result.calls), 1)
         self.assertEqual(
-            result.calls[0].parameters,
+            result.calls[0].action.arguments,
             {"text": 'literal <invoke name="example"> token'},
         )
 
@@ -207,7 +207,7 @@ class SelectorXmlParserTest(unittest.TestCase):
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(len(result.calls), 1)
-        self.assertEqual(result.calls[0].parameters, {"index": "12"})
+        self.assertEqual(result.calls[0].action.arguments, {"index": "12"})
 
     def test_malformed_first_block_is_not_replaced_by_valid_sibling(self):
         malformed = """<function_calls>
@@ -250,7 +250,7 @@ Done.
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(result.thought, "I will tap Open app.")
         self.assertEqual(
-            [(call.name, call.parameters) for call in result.calls],
+            [(call.action.name, call.action.arguments) for call in result.calls],
             [("click", {"index": "1"})],
         )
 
@@ -264,7 +264,7 @@ Done.
 
         result = parse_tool_calls_detailed(text)
 
-        self.assertEqual([call.name for call in result.calls], ["click", "swipe"])
+        self.assertEqual([call.action.name for call in result.calls], ["click", "swipe"])
 
     def test_xml_error_in_first_block_is_malformed(self):
         malformed = """<function_calls>
@@ -323,7 +323,7 @@ I used one <function_calls> block and will wait for its <function_calls> result.
         result = parse_tool_calls_detailed(text)
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
-        self.assertEqual([call.name for call in result.calls], ["click"])
+        self.assertEqual([call.action.name for call in result.calls], ["click"])
 
     def test_tag_mentioned_before_first_block_starts_the_first_block(self):
         block = """<function_calls>
@@ -431,7 +431,9 @@ I used one <function_calls> block and will wait for its <function_calls> result.
         result = parse_tool_calls_detailed(text)
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
-        self.assertEqual(result.calls[0].parameters, {"text": "use ＜invoke＞ or <tool_call> here"})
+        self.assertEqual(
+            result.calls[0].action.arguments, {"text": "use ＜invoke＞ or <tool_call> here"}
+        )
 
     def test_comment_like_text_inside_parameter_value_is_text(self):
         text = """<function_calls>
@@ -441,7 +443,7 @@ I used one <function_calls> block and will wait for its <function_calls> result.
         result = parse_tool_calls_detailed(text)
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
-        self.assertEqual(result.calls[0].parameters, {"text": "a <!-- b --> <?x?>"})
+        self.assertEqual(result.calls[0].action.arguments, {"text": "a <!-- b --> <?x?>"})
 
     def test_single_quoted_parameter_value_is_text(self):
         text = """<function_calls>
@@ -451,7 +453,7 @@ I used one <function_calls> block and will wait for its <function_calls> result.
         result = parse_tool_calls_detailed(text)
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
-        self.assertEqual(result.calls[0].parameters, {"text": "a <b>x</b>"})
+        self.assertEqual(result.calls[0].action.arguments, {"text": "a <b>x</b>"})
 
     def test_non_canonical_first_block_is_not_replaced_by_later_block(self):
         first_blocks = {
@@ -493,7 +495,7 @@ I used one <function_calls> block and will wait for its <function_calls> result.
         result = parse_tool_calls_detailed(text)
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
-        self.assertEqual([call.parameters for call in result.calls], [{"index": "1"}])
+        self.assertEqual([call.action.arguments for call in result.calls], [{"index": "1"}])
 
     def test_argument_error_is_valid_markup(self):
         text = """<function_calls>
@@ -504,7 +506,7 @@ I used one <function_calls> block and will wait for its <function_calls> result.
 
         self.assertEqual(result.status, ToolCallParseStatus.VALID)
         self.assertEqual(len(result.calls), 1)
-        self.assertEqual(result.calls[0].parameters, {"index": "not-a-number"})
+        self.assertEqual(result.calls[0].action.arguments, {"index": "not-a-number"})
 
     def test_drops_adjacent_exact_duplicate_tool_calls(self):
         text = """
@@ -528,8 +530,8 @@ I will tap the target.
 
         self.assertIn("I will tap", thought)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0].name, "click_at")
-        self.assertEqual(calls[0].parameters, {"x": "128", "y": "1560"})
+        self.assertEqual(calls[0].action.name, "click_at")
+        self.assertEqual(calls[0].action.arguments, {"x": "128", "y": "1560"})
 
     def test_keeps_non_identical_sequential_calls(self):
         text = """
@@ -549,8 +551,8 @@ I will tap two different targets.
         calls = parse_tool_calls_detailed(text).calls
 
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0].parameters, {"x": "128", "y": "1560"})
-        self.assertEqual(calls[1].parameters, {"x": "200", "y": "1560"})
+        self.assertEqual(calls[0].action.arguments, {"x": "128", "y": "1560"})
+        self.assertEqual(calls[1].action.arguments, {"x": "200", "y": "1560"})
 
     def test_keeps_identical_invokes_inside_one_block(self):
         text = """
@@ -568,9 +570,9 @@ I will press back twice.
         calls = parse_tool_calls_detailed(text).calls
 
         self.assertEqual(len(calls), 2)
-        self.assertEqual([call.name for call in calls], ["system_button", "system_button"])
-        self.assertEqual(calls[0].parameters, {"button": "back"})
-        self.assertEqual(calls[1].parameters, {"button": "back"})
+        self.assertEqual([call.action.name for call in calls], ["system_button", "system_button"])
+        self.assertEqual(calls[0].action.arguments, {"button": "back"})
+        self.assertEqual(calls[1].action.arguments, {"button": "back"})
 
     def test_keeps_intentional_mixed_batch(self):
         text = """
@@ -589,10 +591,10 @@ I will focus the field and type.
 
         calls = parse_tool_calls_detailed(text).calls
 
-        self.assertEqual([call.name for call in calls], ["click_at", "type_text"])
-        self.assertEqual(calls[0].parameters, {"x": "261", "y": "1888"})
+        self.assertEqual([call.action.name for call in calls], ["click_at", "type_text"])
+        self.assertEqual(calls[0].action.arguments, {"x": "261", "y": "1888"})
         self.assertEqual(
-            calls[1].parameters,
+            calls[1].action.arguments,
             {"text": "Android version", "clear": "true"},
         )
 
@@ -616,8 +618,8 @@ The task is done.
         calls = parse_tool_calls_detailed(text).calls
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0].name, "complete")
-        self.assertEqual(calls[0].parameters, {"success": "true", "message": "Done"})
+        self.assertEqual(calls[0].action.name, "complete")
+        self.assertEqual(calls[0].action.arguments, {"success": "true", "message": "Done"})
 
 
 if __name__ == "__main__":

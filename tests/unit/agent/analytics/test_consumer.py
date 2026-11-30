@@ -3,9 +3,9 @@ from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
-from mobilerun.config.user_config import TelemetryConfig
 
 from mobilerun_agents.agent.analytics import consumer
+from mobilerun_agents.config.user_config import TelemetryConfig
 
 
 def test_visits_and_outcome_share_run_and_anonymous_identity(monkeypatch, tmp_path):

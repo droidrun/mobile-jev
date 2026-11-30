@@ -1,7 +1,7 @@
 # Agent-assisted macro replay
 
 **Purpose:** Replay a macro using the base `MacroPlayer`. On a mismatch, an agent takes
-over on the same recording device to reach only that step's recorded after
+over on the same caller-owned core `AsyncDevice` to reach only that step's recorded after
 screen. Replay checks the screen independently, then resumes at the next
 original step. Replay and the repair agent share any supplied step limit and
 deadline; a failed action that may have dispatched also uses a step.
@@ -20,18 +20,26 @@ base owns deterministic playback, the run format, and version publication.
 **Examples:**
 
 ```python
-result = await MacroAgentOperator().execute(device, "inbox", max_steps=30, timeout=90)
+result = await MacroAgentOperator(extensions=()).do(device, "inbox", max_steps=30, timeout=90)
 ```
 
 `mobilerun macro-agent replay inbox DEVICE` selects the latest numeric version.
 Use a folder for its latest version or `./macros/inbox/v3.jsonl` to pin a file.
 Use `--dry-run` to inspect the selected actions without a device or model.
 Live repair can consume LLM tokens; known SMS actions require confirmation
-before dispatch in the CLI. Agent repair and output extraction cannot dispatch
-SMS sends or extension actions marked for billing retry, even through nested
-extension actions. Assisted replay checks all selected rows for credential and
-argument safety before running any action, keeps credential masks across rows,
-and refuses agent handoff after potentially sensitive input.
+before dispatch in the CLI. `--yes` covers only SMS charges. The replay CLI
+allows indexed taps on the selected device only during agent handoff and only
+when the repair selector is configured to offer them. Ordinary replay does not
+get that grant. Agent repair and output extraction cannot dispatch
+decorated extension tools, including aliases and nested calls: tools do not yet
+declare whether they can charge. The default model is not offered these tools.
+Supply explicit extensions for authored replay, not for the default repair model.
+Assisted replay checks the entire file for credential and argument safety before
+dispatching any action, even when a subset is requested. Macros recorded with an
+older Mobilerun must be re-recorded; there is no conversion. Handoff refuses after
+possibly sensitive input or when the live screen cannot be checked safely.
+If the player refuses handoff during a step, replay returns a failed result
+without invoking the agent. Whole-file preflight errors still raise.
 
 After a full successful replay with a safe repair, the builder publishes a new
 version under the configured macro directory. It keeps unaffected source steps,
@@ -41,16 +49,28 @@ evidence that the replacement starts from the original precondition. Otherwise
 replay can recover without publishing. A partial replay never publishes.
 Actions-only macros replay without screen guards, but repair is refused without
 a recorded after fingerprint. Repair refuses if recording is disabled by agent
-config, `MOBILERUN_AGENT_RECORDING_ENABLED`, `record=False`, or stealth. It also
-refuses if commerce may already have dispatched.
+config, `MOBILERUN_AGENT_RECORDING_ENABLED`, `record=False`, or an enclosing
+recording veto. It also refuses after dispatch of an unclassified extension call.
 
 An operator-owned replay recording uses full capture (including unredacted
 screenshots) if any selected step has an after fingerprint, actions-only capture
-otherwise. A caller-owned recorder is reused at its original capture level and
-is not finalized. The replay recording retains the original attempt and, on
-failure, the resolved source and original failed step index.
+otherwise. Pass an already-entered `recorder=` on the same phone to reuse it at
+its original capture level; the operator does not finalize or detach it. A new
+run records native attempts and, on failure, the source and original failed step
+index. Each attempted extension invocation gets one audit row with its canonical
+tool name and masked arguments instead of separate rows for its native actions.
+Preflight and before-screen guard failures produce no attempt row; a denied
+invocation produces one failed row without running the extension. Replay shares
+credential masks with the recorder and still skips recording later actions once
+replay is tainted. A sensitive mismatch returns a failed result without running
+an agent. It counts a dispatched attempt (`action` or `after`), but not a
+before-guard refusal.
+Built-in direct and planning agents, including a caller-supplied `agent=`, borrow
+the active replay recorder and redactor only for the handoff. The replay grant
+does not arm for an injected operator, whose selector policy is not known. An
+injected agent is trusted host code, not sandboxed against direct services.
 
-Set `macro_file` at construction to pass a separate goal to `execute` for
+Set `macro_file` at construction to pass a separate goal to `do` for
 optional structured output extraction after replay. That goal is not used for
 step repair.
 

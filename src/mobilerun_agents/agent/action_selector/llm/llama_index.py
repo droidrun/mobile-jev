@@ -5,6 +5,7 @@ from typing import Any
 from llama_index.core.base.llms.types import ChatMessage, ChatResponse
 from llama_index.core.llms.function_calling import FunctionCallingLLM
 from llama_index.core.llms.llm import LLM
+from mobilerun_core import Action
 
 from mobilerun_agents.agent.action_selector.base import NativeToolAPI
 from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
@@ -67,7 +68,10 @@ class LlamaIndexLLMSelector(LLMSelector):
                     return ToolCallParseResult("", [], ToolCallParseStatus.MALFORMED)
                 return ToolCallParseResult(
                     response.message.content or "",
-                    [ToolCall(c.tool_name, c.tool_kwargs, call_id=c.tool_id) for c in calls],
+                    [
+                        ToolCall(Action(c.tool_name, c.tool_kwargs, "tool"), call_id=c.tool_id)
+                        for c in calls
+                    ],
                     ToolCallParseStatus.VALID,
                 )
             case _:

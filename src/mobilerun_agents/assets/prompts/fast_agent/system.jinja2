@@ -70,7 +70,7 @@ State what you'll do in a short message, then call the tool(s). Example:
 
 I can see the note with the meeting details: Team standup at 9:00 AM in Room 204, bring Q3 report. I need to save this before navigating to Calendar.
 
-(then call `press_button` with button "home")
+(then call `key` with name_or_code "home")
 
 When the task is done, call `complete` with success and a message explaining the outcome.
 {% else %}
@@ -81,8 +81,8 @@ State what you'll do before making tool calls. Example:
 I can see the note with the meeting details: Team standup at 9:00 AM in Room 204, bring Q3 report. I need to save this before navigating to Calendar.
 
 <function_calls>
-<invoke name="press_button">
-<parameter name="button">home</parameter>
+<invoke name="key">
+<parameter name="name_or_code">home</parameter>
 </invoke>
 </function_calls>
 
@@ -92,7 +92,7 @@ Now I'll open Calendar and create the event. From my memory I know it's 9:00 AM,
 
 <function_calls>
 <invoke name="start_app">
-<parameter name="package">com.google.android.calendar</parameter>
+<parameter name="app_id">com.google.android.calendar</parameter>
 </invoke>
 </function_calls>
 
@@ -119,7 +119,7 @@ Event form is open. I'll focus the title field before typing.
 The title field is focused. I'll enter the title.
 
 <function_calls>
-<invoke name="input_text">
+<invoke name="type">
 <parameter name="text">Team standup</parameter>
 </invoke>
 </function_calls>
@@ -128,8 +128,8 @@ The title field is focused. I'll enter the title.
 I can see the Contacts app with Grace Liu's details. Her birthday is August 10. I need to save this before going to Calendar.
 
 <function_calls>
-<invoke name="press_button">
-<parameter name="button">home</parameter>
+<invoke name="key">
+<parameter name="name_or_code">home</parameter>
 </invoke>
 </function_calls>
 
@@ -139,7 +139,7 @@ I'm on the home screen now. I need to open Calendar to create the birthday event
 
 <function_calls>
 <invoke name="start_app">
-<parameter name="package">com.google.android.calendar</parameter>
+<parameter name="app_id">com.google.android.calendar</parameter>
 </invoke>
 </function_calls>
 
@@ -157,7 +157,9 @@ When done:
 
 ## Important Rules
 - State your intent before calling tools
-- To enter text, first call `tap_element` on the field, then call `input_text` with the text and whether to clear it. These are separate actions.
+{% if 'type' in available_tools %}
+- To enter text, {% if 'tap_element' in available_tools %}first call `tap_element` on the field{% else %}focus the field first{% endif %}, then call `type` with `text` and optional `clear`. These are separate actions.
+{% endif %}
 {% if parallel_tools and native_tools %}
 - Batch multiple tool calls in one response when targets are visible and won't move. Use separate responses when an action may change the screen. After batching, verify the outcome from the updated state.
 {% elif parallel_tools %}

@@ -6,16 +6,25 @@ import httpx
 import pytest
 from llama_index.core.base.llms.types import ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, MockLLM
+from mobilerun.models.screen import ScreenView
 
 from mobilerun_agents.agent.action_selector import LlamaIndexLLMSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.action_selector.llm.factory import build_llm
 from mobilerun_agents.agent.action_selector.llm.models import MODELS
 from mobilerun_agents.agent.action_selector.loader import default_setup
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import LLMProfile, MobileConfig
+from mobilerun_agents.config.user_config import AgentConfig, LLMProfile, MobileConfig, ToolsConfig
 from tests.unit.agent.action_selector.fixtures import Turn
-from tests.unit.device_fixtures import fake_tools
+from tests.unit.device_fixtures import fake_device
+
+
+def _turn(goal="Test"):
+    device = fake_device()
+    registry = ToolRegistry.from_tools(device, (), ToolsConfig(), native_names={"wait"})
+    return Turn(goal, device=device, registry=registry, snapshot=StepSnapshot(ui=ScreenView()))
 
 
 def configured_selector(monkeypatch, provider, model):
@@ -106,8 +115,10 @@ def test_direct_gpt6_selector_sends_native_tools_and_keeps_function_call(stream)
     async def select():
         async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
             llm = await build_llm("openai", "gpt-6-luna", api_key="fake", async_http_client=client)
-            turn = Turn(goal="Wait", tools=fake_tools("wait"))
-            return await turn.select(LlamaIndexLLMSelector(llm, vision="on"), stream=stream)
+            turn = _turn(goal="Wait")
+            return await turn.select(
+                LlamaIndexLLMSelector(llm, vision="on", config=AgentConfig(streaming=stream))
+            )
 
     selection = asyncio.run(select())
     [(path, body)] = requests
@@ -118,7 +129,10 @@ def test_direct_gpt6_selector_sends_native_tools_and_keeps_function_call(stream)
         "selected_actions": len(selection.calls),
         "xml_prompt": "<function_calls>" in json.dumps(body["input"]),
     }
-    assert [(tool["type"], tool["name"]) for tool in body["tools"]] == [("function", "wait")]
+    assert [(tool["type"], tool["name"]) for tool in body["tools"]] == [
+        ("function", "wait"),
+        ("function", "complete"),
+    ]
     assert body["stream"] is stream and body["parallel_tool_calls"] is True
     assert "<function_calls>" not in json.dumps(body["input"])
     assert selection.thought == "Wait for the screen."
@@ -155,6 +169,7 @@ def test_profile_base_url_reaches_provider_options(monkeypatch, provider):
 )
 def test_declared_native_api_controls_wire_shape(provider, model, choice, monkeypatch):
     selector = configured_selector(monkeypatch, provider, model)
+    selector.config = AgentConfig(streaming=False, parallel_tools=True)
     reply = ChatResponse(
         message=ChatMessage(
             role="assistant", blocks=[ToolCallBlock(tool_name="wait", tool_kwargs={})]
@@ -163,13 +178,14 @@ def test_declared_native_api_controls_wire_shape(provider, model, choice, monkey
     )
     transport = AsyncMock(return_value=reply)
     monkeypatch.setattr(type(selector.llm), "achat_with_tools", transport)
-    actions = fake_tools("wait")
-    result = asyncio.run(Turn(goal="Wait", tools=actions).select(selector))
+    result = asyncio.run(_turn(goal="Wait").select(selector))
     assert result.calls[0].tool_name == "wait"
     transport.assert_awaited_once()
     kwargs = transport.await_args.kwargs
-    assert tuple(transport.await_args.args[0]) == tuple(actions)
-    assert actions[0].metadata.get_name() == "wait"
+    assert {member.metadata.get_name() for member in transport.await_args.args[0]} == {
+        "wait",
+        "complete",
+    }
     assert kwargs["tool_required"] == (choice == "required")
 
 
@@ -198,18 +214,16 @@ def test_native_adapters_preserve_decoded_arguments_and_reject_invalid_calls(
     provider, model, api, arguments, valid, monkeypatch
 ):
     from mobilerun_agents import tool
-    from mobilerun_agents.agent.tools.registry import build_registry
-    from mobilerun_agents.config.user_config import ToolsConfig
 
     @tool
     async def choose(index: int) -> int:
         """Choose one index."""
         return index
 
-    turn = Turn(goal="Choose")
-    turn.registry = build_registry(turn.device, [choose], ToolsConfig())
+    turn = _turn(goal="Choose")
+    turn.registry = ToolRegistry.from_tools(turn.device, [choose], ToolsConfig())
     llm = configured_selector(monkeypatch, provider, model).llm
-    selector = LlamaIndexLLMSelector(llm, native_tool_api=api)
+    selector = LlamaIndexLLMSelector(llm, native_tool_api=api, config=AgentConfig(streaming=False))
     message = ChatMessage(
         role="assistant",
         blocks=[ToolCallBlock(tool_name="choose", tool_call_id="c", tool_kwargs=arguments)],
@@ -228,6 +242,7 @@ def test_native_adapters_preserve_decoded_arguments_and_reject_invalid_calls(
 
 def test_single_tool_policy_does_not_silently_discard_second_native_call(monkeypatch):
     selector = configured_selector(monkeypatch, "deepseek", "deepseek-flash")
+    selector.config = AgentConfig(streaming=False, parallel_tools=False)
     reply = ChatResponse(
         message=ChatMessage(
             role="assistant",
@@ -236,6 +251,4 @@ def test_single_tool_policy_does_not_silently_discard_second_native_call(monkeyp
     )
     monkeypatch.setattr(type(selector.llm), "achat", AsyncMock(return_value=reply))
     with pytest.raises(InvalidResponse):
-        asyncio.run(
-            Turn(goal="Wait", tools=fake_tools("wait")).select(selector, parallel_tools=False)
-        )
+        asyncio.run(_turn(goal="Wait").select(selector))

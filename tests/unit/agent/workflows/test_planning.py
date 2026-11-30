@@ -1,16 +1,15 @@
 import asyncio
-import base64
-from unittest.mock import AsyncMock, NonCallableMock
+from datetime import UTC, datetime
 
 import pytest
 from llama_index.core.base.llms.types import ImageBlock
 from llama_index.core.memory import Memory
 from llama_index.core.tools import ToolSelection
-from mobilerun.core.devices.recording import RecordingDevice
-from mobilerun.core.state.base import StateProvider
-from mobilerun.core.state.ui_state import UIState
-from mobilerun.errors import DeviceOperationNotSupported
+from mobilerun.core.runs import ActionRecording
+from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
+from mobilerun.utils.redaction import Redactor
+from mobilerun_core import Element, FocusEvidence, Observation, PhoneState, ScreenGeometry
 from pydantic import BaseModel
 from workflows import Context
 from workflows.context.serializers import JsonSerializer
@@ -20,16 +19,17 @@ from mobilerun_agents.agent.action_selector.base import ActionSelector, Selectio
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Subgoal
 from mobilerun_agents.agent.logs.console import ConsoleLog
 from mobilerun_agents.agent.logs.memory import MemoryDetail
-from mobilerun_agents.agent.memory.blocks.subgoals import _render_failure
-from mobilerun_agents.agent.memory.memory import _RunMemory, build_planner_memory
+from mobilerun_agents.agent.memory.blocks.last_subgoal import LastSubgoalBlock
+from mobilerun_agents.agent.memory.memory import RunMemory
 from mobilerun_agents.agent.planner import Finish, Plan, Planner
-from mobilerun_agents.agent.tools.base import tool
-from mobilerun_agents.agent.tools.registry import build_registry
+from mobilerun_agents.agent.tools.declarations.decorator import tool
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepScreen
 from mobilerun_agents.agent.workflows.core.state import PlanningState
 from mobilerun_agents.agent.workflows.planning import PlanningWorkflow, executor_kind
-from mobilerun_agents.agent.workflows.resources import Services, run_resources
+from mobilerun_agents.agent.workflows.resources import RunSession, run_resources
 from mobilerun_agents.config.user_config import AgentConfig, MemoryConfig, MobileConfig, ToolsConfig
-from tests.unit.device_fixtures import MemoryDevice
+from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, fake_device
 
 
 class FakePlanner(Planner):
@@ -78,18 +78,44 @@ def anyio_backend():
 
 @pytest.fixture
 def phone():
-    device = MemoryDevice()
-    provider = NonCallableMock(spec=StateProvider)
-    provider.get_state = AsyncMock(
-        return_value=UIState([], "Prices shown", "", {"packageName": "shop"}, 100, 100)
-    )
-    device._set_state_provider(provider)
-    device.screenshot = AsyncMock(
-        return_value=base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUQ0AAAAASUVORK5CYII="
-        )
-    )
+    device = fake_device()
+    use_observations(device, [("shop", "Prices shown")])
     return device
+
+
+def use_observations(device, screens, *, screenshot_supported=True):
+    png = FakeDriver().screenshot_bytes if screenshot_supported else None
+    observations = (
+        Observation(
+            timestamp=datetime.now(UTC),
+            source_format="android",
+            focused_app=package,
+            focused_input=None,
+            focus_evidence=FocusEvidence.UNKNOWN,
+            elements=(
+                Element(
+                    device.observation_device_id,
+                    str(index),
+                    (0,),
+                    None,
+                    (),
+                    text=text,
+                    class_name="TextView",
+                    bounds=(0, 0, 50, 50),
+                ),
+            ),
+            geometry=ScreenGeometry((1, 1) if png else None, (100, 100)),
+            screenshot=png,
+            device_id=device.observation_device_id,
+            observation_id=str(index),
+            phone_state=PhoneState(package_name=package),
+            focused_text=text,
+        )
+        for index, (package, text) in enumerate(screens)
+    )
+    provider = ScriptedStateProvider(*observations)
+    device.state_provider = provider
+    return provider
 
 
 @pytest.fixture
@@ -101,17 +127,23 @@ async def make_workflow(phone):
         """Record a fake tick without contacting the device."""
         return "tick"
 
-    async def make(planner, executor, *, device=None, **options):
+    async def make(
+        planner, executor, *, device=None, recorder=None, context_supplier=None, **options
+    ):
         device = device or phone
-        registry = build_registry(device, [tick], ToolsConfig())
-        services = Services(registry)
-        memory = build_planner_memory(
+        redactor = recorder.redactor if recorder is not None else Redactor()
+        screen = StepScreen(ScreenProvider(device, redactor=redactor))
+        registry = ToolRegistry.from_tools(
+            device, [tick], ToolsConfig(), screen=screen, recorder=recorder, redactor=redactor
+        )
+        session = RunSession(device, screen, registry, recorder, redactor, context_supplier)
+        memory = RunMemory.for_planner(
             MobileConfig(memory=options.get("memory_config") or MemoryConfig()),
             PlanningState(executor=executor_kind(executor)),
-            phone.platform,
+            session.platform,
         )
         memories.append(memory)
-        manager = await run_resources(device, memory, services)
+        manager = await run_resources(session, memory)
         return PlanningWorkflow(planner, executor, resource_manager=manager, **options)
 
     yield make
@@ -130,7 +162,7 @@ async def test_direct_planning_workflow_rejects_invalid_child_memory_before_obse
     )
     with pytest.raises(ValueError, match="Unknown memory block 'missing'"):
         await workflow.run(goal="goal")
-    phone._state_provider_override.get_state.assert_not_awaited()
+    assert phone.state_provider.calls == []
 
 
 @pytest.mark.anyio
@@ -180,7 +212,7 @@ async def test_planner_prompt_describes_executor_and_context_restores_it(
     llm._calls = [("complete", {"success": True, "message": "Done"})]
     flow = await make_workflow(LlamaIndexPlanner(llm), selector)
     handler = flow.run(goal="Check executor setup")
-    assert (await handler).success
+    assert (await handler).status.success
     messages, _ = llm._requests[0]
     assert [line for line in messages[1].content.splitlines() if line.startswith("Executor:")] == [
         setup
@@ -211,12 +243,13 @@ async def test_planner_replans_after_jev_abstains(make_workflow):
         config=AgentConfig(decision=DecisionConfig(max_response_repair_attempts=1)),
     )
     result = await workflow.run(goal="Find price")
-    assert result.success and result.message == "Price found"
+    assert result.status.success and result.status.message == "Price found"
     child = planner.states[1].results[0]
-    assert not child.success and child.reason == "abstained"
-    assert "Failure reason: abstained" in _render_failure(child)
+    assert not child.status.success and child.status.reason == "abstained"
+    failure_state = planner.states[1].model_copy(update={"results": [child]})
+    assert "Failure reason: abstained" in await LastSubgoalBlock().render(failure_state)
     assert planner.states[2].results[-1].subgoal == "Try another screen"
-    assert planner.states[2].results[-1].success
+    assert planner.states[2].results[-1].status.success
     assert [state.executor for state in planner.states] == ["decision_delegate"] * 3
     assert len(decision.requests) == 2 and not delegate.calls
 
@@ -237,7 +270,7 @@ async def test_planner_prompt_includes_raw_jev_abstention(make_workflow):
     flow = await make_workflow(
         LlamaIndexPlanner(llm), DecisionSelector(Model(answer), "off", min_confidence=0.7)
     )
-    assert (await flow.run(goal="Find the search field")).success
+    assert (await flow.run(goal="Find the search field")).status.success
     messages, _ = llm._requests[-1]
     prompt = messages[1].content
     assert (
@@ -273,7 +306,7 @@ async def test_delegation_retry_and_intent_are_local_to_each_planning_child(make
     workflow = await make_workflow(planner, DelegatingSelector(Primary(model, "off"), delegate))
     result = await workflow.run(goal="Two children")
 
-    assert result.success
+    assert result.status.success
     assert [request.intent for request in model.requests] == ["", "First child only", ""]
     assert len(delegate.calls) == 2
 
@@ -295,7 +328,7 @@ async def test_planner_reconsiders_each_subgoal_and_saves_one_ordered_action_his
 
     assert result.output == {"price": 42}
     assert [
-        (event.text, event.result and event.result.message)
+        (event.text, event.result and event.result.status.message)
         for event in events
         if isinstance(event, Subgoal)
     ] == [
@@ -310,8 +343,10 @@ async def test_planner_reconsiders_each_subgoal_and_saves_one_ordered_action_his
     assert selector.memories[0] is not selector.memories[1]
     assert planner.states[1].plan == ["Unused remainder"]
     failed = planner.states[1].results[0]
-    assert not failed.success and failed.reason == "complete"
-    summary = _render_failure(failed)
+    assert not failed.status.success and failed.status.reason == "complete"
+    summary = await LastSubgoalBlock().render(
+        planner.states[1].model_copy(update={"results": [failed]})
+    )
     assert "Sign-in dialog hides prices." in summary and "shop" in summary
     assert [event.action.step for event in events if isinstance(event, Acted)] == [1, 2]
     assert [event.steps for event in events if isinstance(event, Finished)] == [5]
@@ -320,34 +355,32 @@ async def test_planner_reconsiders_each_subgoal_and_saves_one_ordered_action_his
         flow, handler.ctx.to_dict(serializer=serializer), serializer=serializer
     )
     actions = (await saved.store.get_state()).actions
-    assert [(record.step, record.call.tool_kwargs["message"]) for record in actions] == [
+    assert [(record.step, record.action.arguments["message"]) for record in actions] == [
         (1, "Could not load prices"),
         (2, "Now visible"),
     ]
-    assert all(record.before.screenshot is None for record in actions)
-    live = (await handler.ctx.store.get_state()).actions
-    assert live[0].before.screenshot is None
-    with live[-1].before.screenshot.resolve_image() as image:
-        assert image.read() == phone.screenshot.return_value
+    assert all("screenshot" not in record.before.model_dump() for record in actions)
 
 
 @pytest.mark.anyio
 async def test_planner_offsets_child_action_numbers_but_not_device_links(
     make_workflow, phone, tmp_path
 ):
-    recorder = RecordingDevice(phone, runs_dir=tmp_path / "runs", capture="actions")
-    await recorder.wait(0)  # Caller-owned recorder already has step 1.
     wait = ToolSelection(tool_id="wait", tool_name="wait", tool_kwargs={})
     planner = FakePlanner(Plan(("first",)), Plan(("second",)), Finish(True, "done", None))
     selector = FakeSelector(wait, complete(), wait, complete())
-    flow = await make_workflow(planner, selector, device=recorder)
-    handler = flow.run(goal="Run two subgoals")
-    links = [
-        (event.action.step, event.step_ids)
-        async for event in handler.stream_events()
-        if isinstance(event, Acted)
-    ]
-    assert (await handler).success
+    async with ActionRecording(phone, runs_dir=tmp_path / "runs") as recorder:
+        await phone.wait(0)  # Caller-owned recorder already has step 1.
+        flow = await make_workflow(planner, selector, recorder=recorder)
+        handler = flow.run(goal="Run two subgoals")
+        links = [
+            (event.action.step, event.step_ids)
+            async for event in handler.stream_events()
+            if isinstance(event, Acted)
+        ]
+        assert (await handler).status.success
+        await phone.wait(0)
+        assert recorder.step_index == 4
     assert links == [(1, [2]), (2, []), (3, [3]), (4, [])]
 
 
@@ -387,25 +420,26 @@ async def test_console_keeps_memory_for_second_child_when_first_makes_no_action(
 async def test_planner_observes_fresh_ui_images_and_context_for_free(
     make_workflow, phone, screenshot_supported, tmp_path
 ):
-    provider = phone._state_provider_override
     packages = ["initial", "child1", "after1", "child2", "after2"]
-    provider.get_state.side_effect = [
-        UIState([{"text": package}], package, "", {"packageName": package}, 100, 100)
-        for package in packages
-    ]
+    provider = use_observations(
+        phone, zip(packages, packages, strict=True), screenshot_supported=screenshot_supported
+    )
     contexts = [ContextItem("test", "screen", {"name": package}) for package in packages]
-    phone.context = AsyncMock(side_effect=[[item] for item in contexts])
-    if not screenshot_supported:
-        phone.screenshot.side_effect = DeviceOperationNotSupported("No camera")
+    pending = iter(contexts)
+
+    async def context():
+        return [next(pending)]
 
     planner = FakePlanner(Plan(("First",)), Plan(("Second",)), Finish(True, "Done"))
-    flow = await make_workflow(planner, FakeSelector(complete("done"), complete("")))
+    flow = await make_workflow(
+        planner, FakeSelector(complete("done"), complete("")), context_supplier=context
+    )
     handler = flow.run(goal="Check battery", max_steps=5)
     events = [event async for event in handler.stream_events()]
-    assert (await handler).success
+    assert (await handler).status.success
 
-    assert provider.get_state.await_count == phone.context.await_count == 5
-    assert phone.screenshot.await_count == 3
+    assert next(pending, None) is None
+    assert provider.calls == [("get_state", flag) for flag in (True, False, True, False, True)]
     assert [(e.step, e.package, e.planner) for e in events if isinstance(e, Observed)] == [
         (0, "initial", True),
         (1, "child1", False),
@@ -415,18 +449,12 @@ async def test_planner_observes_fresh_ui_images_and_context_for_free(
     ]
     assert [event.steps for event in events if isinstance(event, Finished)] == [5]
     snapshots = [state.current for state in planner.states]
-    assert [item.ui.formatted_text for item in snapshots] == packages[::2]
+    assert all(
+        package in item.ui.formatted_text
+        for item, package in zip(snapshots, packages[::2], strict=True)
+    )
     assert [item.device_context for item in snapshots] == [[item] for item in contexts[::2]]
-    assert [item.screenshot is not None for item in snapshots] == [
-        False,
-        False,
-        screenshot_supported,
-    ]
-    if screenshot_supported:
-        screenshot = snapshots[-1].screenshot
-        assert screenshot.path is None
-        with screenshot.resolve_image() as image:
-            assert image.read() == phone.screenshot.return_value
+    assert all("screenshot" not in item.model_dump() for item in snapshots)
     assert not any(path.is_file() for path in tmp_path.rglob("*"))
 
 
@@ -442,10 +470,8 @@ async def test_vision_planner_reads_full_ui_after_child_completes_without_messag
         "mobilerun_agents.agent.planner.llama_index.adapter_capabilities",
         lambda _: Capabilities(vision=True),
     )
-    full_ui = "Other product\n" * 400 + "Requested price: £42.00"
-    old = UIState([{"text": "Old screen"}], "Old screen", "", {}, 100, 100)
-    new = UIState([{"text": "New screen"}], full_ui, "", {}, 100, 100)
-    phone._state_provider_override.get_state.side_effect = [old, old, old, new]
+    full_ui = "Requested price: £42.00"
+    provider = use_observations(phone, [("shop", "Old screen")] * 3 + [("shop", full_ui)])
     tick = ToolSelection(tool_id="tick", tool_name="tick", tool_kwargs={})
     llm = Replies()
     llm._calls = [
@@ -454,15 +480,15 @@ async def test_vision_planner_reads_full_ui_after_child_completes_without_messag
     ]
     flow = await make_workflow(LlamaIndexPlanner(llm), FakeSelector(tick, complete("")))
     handler = flow.run(goal="Find the price", max_steps=4)
-    assert (await handler).message == "The price is £42.00"
+    assert (await handler).status.message == "The price is £42.00"
     (first, _), (second, _) = llm._requests
     for messages in (first, second):
         block = next(block for block in messages[-1].blocks if isinstance(block, ImageBlock))
         assert block.path is None
         with block.resolve_image() as image:
-            assert image.read() == phone.screenshot.return_value
+            assert image.read().startswith(b"\x89PNG")
     assert not any(path.is_file() for path in tmp_path.rglob("*"))
-    assert phone.screenshot.await_count == 2
+    assert sum(flag for _, flag in provider.calls) == 2
     assert full_ui in second[-1].content
     assert (
         "Read the values the goal needs yourself if the executor did not report them."
@@ -478,9 +504,9 @@ async def test_planner_keeps_findings_when_switching_between_price_screens(make_
     amazon = "Amazon results: $42.00"
     ebay = "eBay results: $39.00"
     child_note = "Compared the same edition"
-    phone._state_provider_override.get_state.side_effect = [
-        UIState([], text, "", {"packageName": app}, 100, 100)
-        for app, text in (
+    use_observations(
+        phone,
+        (
             ("home", "Home"),
             ("home", "Home"),
             ("amazon", amazon),
@@ -488,8 +514,8 @@ async def test_planner_keeps_findings_when_switching_between_price_screens(make_
             ("ebay", ebay),
             ("ebay", ebay),
             ("home", "Home"),
-        )
-    ]
+        ),
+    )
 
     class Selector(ActionSelector):
         async def select(self, ctx, device, memory, registry):
@@ -513,20 +539,20 @@ async def test_planner_keeps_findings_when_switching_between_price_screens(make_
     handler = flow.run(goal="Compare Amazon and eBay prices, then return home", max_steps=7)
 
     outcome = await handler
-    assert outcome.success and outcome.message == "Amazon $42.00; eBay $39.00"
+    assert outcome.status.success and outcome.status.message == "Amazon $42.00; eBay $39.00"
     state = await handler.ctx.store.get_state()
     assert state.planner_turns == 4
     assert state.notes == [amazon, child_note, ebay]
     _, (second, _), (third, _), (fourth, _) = llm._requests
     assert [message.role.value for message in fourth] == ["system", "user", "user"]
     assert "Verify executor results" in fourth[0].content
-    assert second[-1].content.endswith(f"UI summary (observed data):\n{amazon}")
+    assert f'1. TextView: "{amazon}" - (0,0,50,50)' in second[-1].content
     assert f"{amazon}\n{child_note}" in third[1].content
-    assert third[-1].content.endswith(f"UI summary (observed data):\n{ebay}")
+    assert f'1. TextView: "{ebay}" - (0,0,50,50)' in third[-1].content
     assert f"{amazon}\n{child_note}\n{ebay}" in fourth[1].content
     assert fourth[1].content.count(amazon) == 1
     assert "Screen: ebay/unknown → home/unknown (changed)" in fourth[1].content
-    assert fourth[-1].content.endswith("UI summary (observed data):\nHome")
+    assert '1. TextView: "Home" - (0,0,50,50)' in fourth[-1].content
     assert amazon not in fourth[-1].content
 
 
@@ -540,10 +566,10 @@ async def test_child_budget_allows_replan_but_total_budget_prevents_another_chil
     flow = await make_workflow(planner, selector, config=config)
     handler = flow.run(goal="Recover", max_steps=5)
     events = [event async for event in handler.stream_events()]
-    assert (await handler).reason == "max_steps"
+    assert (await handler).status.reason == "max_steps"
     assert [event.steps for event in events if isinstance(event, Finished)] == [5]
     assert [event.step for event in events if isinstance(event, Observed)] == [0, 1, 2, 2, 4]
-    assert planner.states[1].results[0].reason == "max_steps"
+    assert planner.states[1].results[0].status.reason == "max_steps"
     assert selector.goals == ["First", "Second"]
 
 
@@ -564,11 +590,11 @@ async def test_child_cannot_consume_the_planners_final_step(make_workflow):
     )
     handler = flow.run(goal="Check", max_steps=3)
     outcome = await handler
-    assert not outcome.success and outcome.reason == "complete"
-    assert outcome.message == "The sign-in dialog blocked the price."
+    assert not outcome.status.success and outcome.status.reason == "complete"
+    assert outcome.status.message == "The sign-in dialog blocked the price."
     state = await handler.ctx.store.get_state()
     assert (state.planner_turns, state.executor_steps) == (2, 1)
-    assert state.results[0].reason == "max_steps"
+    assert state.results[0].status.reason == "max_steps"
     assert selector.goals == ["Only child"]
     messages, tools = llm._requests[-1]
     assert [tool.metadata.get_name() for tool in tools] == ["complete"]
@@ -601,7 +627,7 @@ async def test_invalid_first_reply_preserves_final_complete_only_step(
     result = await handler
 
     assert steps == [2]
-    assert (result.reason, result.message) == (
+    assert (result.status.reason, result.status.message) == (
         ("complete", blocker) if valid_final_reply else ("max_steps", "Step limit reached")
     )
     assert [[tool.metadata.get_name() for tool in tools] for _, tools in llm._requests] == [
@@ -615,8 +641,8 @@ async def test_custom_planner_cannot_finish_last_turn_with_blank_failure(make_wo
     flow = await make_workflow(FakePlanner(Finish(False, " \t\n")), FakeSelector())
     result = await flow.run(goal="Find price", max_steps=1)
 
-    assert not result.success
-    assert (result.reason, result.message) == ("max_steps", "Step limit reached")
+    assert not result.status.success
+    assert (result.status.reason, result.status.message) == ("max_steps", "Step limit reached")
 
 
 @pytest.mark.anyio
@@ -635,7 +661,7 @@ async def test_planning_console_reports_subgoal_turn_and_final_budgets(phone, ca
         record=False,
     )
     with ConfigLoader.override(config):
-        result = await operator.execute(phone, "Find the price", max_steps=60)
+        result = await operator.do(phone, "Find the price", max_steps=60)
 
     assert not result.success and result.answer == "Price hidden" and result.steps == 5
     assert "→ subgoal (step 1/60): Search eBay" in caplog.messages
@@ -676,8 +702,8 @@ async def test_last_planner_turn_reports_the_blocker_or_falls_back(make_workflow
     )
     result = await flow.run(goal="Find the price", max_steps=5)
 
-    assert not result.success and result.output is None
-    assert (result.reason, result.message) == (
+    assert not result.status.success and result.output is None
+    assert (result.status.reason, result.status.message) == (
         ("complete", "Cannot read the price: sign-in required.")
         if last_reply == "failure"
         else ("max_steps", "Step limit reached")
@@ -689,8 +715,8 @@ async def test_last_planner_turn_reports_the_blocker_or_falls_back(make_workflow
 async def test_planner_can_finish_with_the_last_shared_step(make_workflow):
     planner = FakePlanner(Plan(("Read value",)), Finish(True, "Found it"))
     flow = await make_workflow(planner, FakeSelector(complete("Read 12")))
-    assert (await flow.run(goal="Find value", max_steps=3)).success
-    assert planner.states[1].results[0].message == "Read 12"
+    assert (await flow.run(goal="Find value", max_steps=3)).status.success
+    assert planner.states[1].results[0].status.message == "Read 12"
 
 
 @pytest.mark.anyio
@@ -724,7 +750,7 @@ async def test_parent_cancellation_stops_child_without_writing_image(make_workfl
     flow = await make_workflow(planner, Waiting())
     handler = flow.run(goal="Cancel")
     await asyncio.wait_for(started.wait(), timeout=5)
-    assert planner.states[0].current.screenshot.path is None
+    assert "screenshot" not in planner.states[0].current.model_dump()
     await handler.cancel_run()
     with pytest.raises(WorkflowCancelledByUser):
         await handler
@@ -744,15 +770,7 @@ async def test_planner_refreshes_after_each_kind_of_terminal_batch(make_workflow
             "complete_only": [[completion]],
         }[batch]
     )
-    before = UIState([{"text": "Before"}], "Before", "", {}, 100, 100)
-    after = UIState([{"text": "After"}], "After", "", {}, 100, 100)
-    provider = phone._state_provider_override
-    provider.get_state.side_effect = [before, before, after, after]
-
-    async def screenshot():
-        return phone.state.current.formatted_text.encode()
-
-    phone.screenshot.side_effect = screenshot
+    provider = use_observations(phone, [("shop", "Before")] * 2 + [("shop", "After")] * 2)
 
     class Selector(ActionSelector):
         async def select(self, ctx, device, memory, registry):
@@ -760,15 +778,13 @@ async def test_planner_refreshes_after_each_kind_of_terminal_batch(make_workflow
 
     planner = FakePlanner(Plan(("Advance",)), Finish(True, "done"))
     workflow = await make_workflow(planner, Selector())
-    assert (await workflow.run(goal="Advance")).success
+    assert (await workflow.run(goal="Advance")).status.success
 
     state = planner.states[1]
-    assert state.current.ui.formatted_text == "After"
-    assert state.actions[0].before.ui.formatted_text == "Before"
-    assert provider.get_state.await_count == (4 if batch == "sequential" else 3)
-    with state.current.screenshot.resolve_image() as image:
-        assert image.read() == b"After"
-    assert phone.screenshot.await_count == 2
+    assert "After" in state.current.ui.formatted_text
+    assert "Before" in state.actions[0].before.ui.formatted_text
+    assert len(provider.calls) == (4 if batch == "sequential" else 3)
+    assert sum(flag for _, flag in provider.calls) == 2
 
 
 @pytest.mark.anyio
@@ -776,13 +792,14 @@ async def test_failure_summary_clips_plain_text_to_length_limit(make_workflow, p
     marker = "fixture-text"
     thought_prefix = "x" * 236
     screen_prefix = "y" * 116
-    provider = phone._state_provider_override
-    provider.get_state.return_value = UIState(
-        [{"text": "screen"}], screen_prefix + marker + " tail", "", {}, 100, 100
-    )
+    use_observations(phone, [("shop", screen_prefix + marker + " tail")])
 
     class Selector(ActionSelector):
         async def select(self, ctx, device, memory, registry):
+            async with ctx.store.edit_state() as state:
+                state.current.ui = state.current.ui.model_copy(
+                    update={"formatted_text": screen_prefix + marker + " tail"}
+                )
             return Selection(
                 calls=[complete("blocked", False)], thought=thought_prefix + marker + " tail"
             )
@@ -791,9 +808,31 @@ async def test_failure_summary_clips_plain_text_to_length_limit(make_workflow, p
     workflow = await make_workflow(planner, Selector())
     await workflow.run(goal="Advance")
 
-    summary = _render_failure(planner.states[1].results[0])
+    summary = await LastSubgoalBlock().render(planner.states[1])
     assert f"- {thought_prefix}fixt\n" in summary
     assert f" — {screen_prefix}fixt ×1\n" in summary
+
+
+@pytest.mark.anyio
+async def test_failed_subgoal_does_not_reuse_screen_text_after_value_becomes_sensitive(
+    make_workflow, phone
+):
+    marker = "fixture-late-secret"
+    use_observations(phone, [("shop", marker)])
+
+    class Selector(ActionSelector):
+        async def select(self, ctx, device, memory, registry):
+            state = await ctx.store.get_state()
+            assert marker in state.current.ui.formatted_text
+            registry.redactor.remember_sensitive(marker)
+            return Selection(calls=[complete("blocked", False)])
+
+    planner = FakePlanner(Plan(("Advance",)), Finish(False, "done"))
+    workflow = await make_workflow(planner, Selector())
+    await workflow.run(goal="Advance")
+
+    summary = planner.states[1].results[-1].summary
+    assert summary.screens == [("unknown/unknown", "***", 1)]
 
 
 @pytest.mark.anyio
@@ -804,7 +843,7 @@ async def test_planning_closes_each_child_memory(make_workflow, monkeypatch, cap
     used = []
     stopped = []
     disposed = []
-    original_close = _RunMemory.aclose
+    original_close = RunMemory.aclose
 
     async def close(memory):
         await original_close(memory)
@@ -827,7 +866,7 @@ async def test_planning_closes_each_child_memory(make_workflow, monkeypatch, cap
             finally:
                 stopped.append(memory)
 
-    monkeypatch.setattr(_RunMemory, "aclose", close)
+    monkeypatch.setattr(RunMemory, "aclose", close)
     planner = FakePlanner(Plan(("First",)), Plan(("Second",)), Finish(True, "done"))
     workflow = await make_workflow(planner, Selector())
     run = workflow.run(goal="goal")
@@ -840,7 +879,7 @@ async def test_planning_closes_each_child_memory(make_workflow, monkeypatch, cap
         with pytest.raises(ValueError, match="fixture child failure"):
             await run
     else:
-        assert (await run).success
+        assert (await run).status.success
 
     await asyncio.wait_for(closed.wait(), 1)
     assert len(used) == len(disposed) == (2 if exit_kind == "success" else 1)

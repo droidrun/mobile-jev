@@ -1,53 +1,60 @@
-"""Fail early when the installed base lacks modules imported by the add-on."""
+"""Fail early when installed framework or core imports used by the add-on fail."""
 
 import ast
 import importlib.metadata
-import importlib.util
 import sys
+from collections.abc import Callable, Iterable
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
+Import = tuple[str, str | None]
 
 
-def required_modules(root):
-    modules = set()
+def required_imports(root: Path) -> set[Import]:
+    """Collect absolute Mobilerun dependencies directly from the add-on source."""
+    imports: set[Import] = set()
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                names = [node.module]
+                imports.update((node.module, alias.name) for alias in node.names)
             elif isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            else:
-                continue
-            modules.update(name for name in names if name.startswith("mobilerun."))
-    return modules
+                imports.update((alias.name, None) for alias in node.names)
+    return {item for item in imports if item[0].split(".", 1)[0] in {"mobilerun", "mobilerun_core"}}
 
 
-def module_available(name):
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, AttributeError, ValueError):
-        return False
-
-
-def check_modules(modules, available, version):
-    missing = sorted(name for name in modules if not available(name))
+def check_imports(
+    imports: Iterable[Import], load: Callable[[str], ModuleType], versions: str
+) -> int:
+    """Check modules and their imported members, including from-imported submodules."""
+    missing = []
+    for module, member in sorted(imports, key=lambda item: (item[0], item[1] or "")):
+        label = f"{module}.{member}" if member else module
+        try:
+            imported = load(module)
+            if member not in {None, "*"} and not hasattr(imported, member):
+                load(label)
+        except (ImportError, AttributeError):
+            missing.append(label)
     if missing:
-        print(
-            f"mobilerun {version} lacks required APIs: {', '.join(missing)}; "
-            "the add-on needs the base rework release",
-            file=sys.stderr,
-        )
+        print(f"{versions} lacks required APIs: {', '.join(missing)}", file=sys.stderr)
         return 1
-    print(f"mobilerun {version}: required base modules available")
+    print(f"{versions}: required framework and core APIs available")
     return 0
 
 
-if __name__ == "__main__":
+def installed_version(package: str) -> str:
     try:
-        version = importlib.metadata.version("mobilerun")
+        return importlib.metadata.version(package)
     except importlib.metadata.PackageNotFoundError:
-        version = "not installed"
+        return "not installed"
+
+
+if __name__ == "__main__":
+    versions = " / ".join(
+        f"{name} {installed_version(name)}" for name in ("mobilerun", "mobilerun-core")
+    )
     sys.exit(
-        check_modules(required_modules(ROOT / "src/mobilerun_agents"), module_available, version)
+        check_imports(required_imports(ROOT / "src/mobilerun_agents"), import_module, versions)
     )

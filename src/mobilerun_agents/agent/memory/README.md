@@ -11,9 +11,12 @@ belong in the caller's prompt, outside memory.
 **Contents:**
 
 - `__init__.py` — exports `StateBlock`, `BlockContext`, `BlockFactory`, and `read_memory`.
-- `memory.py` — reads memory and builds executor and planner memory with a shared template and engine setup.
+- `memory.py` — `RunMemory` owns memory construction and cleanup for both roles.
+- `models.py` — the memory plugin input and factory contract.
+- `options.py` — typed options for built-in blocks.
 - `registry.py` — builds named blocks from built-in, installed, and operator-supplied factories.
 - `blocks/` — run-state block base and context blocks.
+- [`utils/`](utils/README.md) — block construction, rendering, and private SQLite storage.
 
 **Examples:** Read workflow memory with `await read_memory(memory, ctx)`. It loads the latest
 `AgentState` or `PlanningState` with `await ctx.store.get_state()` and passes it to
@@ -115,8 +118,9 @@ from `memory.executor.blocks`. Delete the removed top-level `memory.blocks` key.
 `last_step` includes every call from the previous step and its screen transition.
 It includes call arguments, the executor's thought, and result summaries so the
 executor can use a just-fetched value such as a verification code.
-The saved before-screenshot is optional (`memory.executor.options.last_step.screenshot`,
-default `true`); only vision-enabled LLM selectors send it. `history` shows the
+The block contains no prior screenshot. Omit
+`memory.executor.options.last_step.screenshot` or set it to `false`; use model
+profile `vision: on` for the current screen in the selector prompt. `history` shows the
 previous `memory.executor.options.history.steps` steps (default `5`), excluding `last_step`,
 plus any repeat and cycle warnings. Each older action includes its arguments
 and a short result. Under token pressure app cards (priority 1) are dropped

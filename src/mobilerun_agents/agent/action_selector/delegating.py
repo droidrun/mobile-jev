@@ -1,7 +1,7 @@
 """Own the explicit handoff option and route retries for that step."""
 
 from llama_index.core.memory import Memory
-from mobilerun.core.devices import Device
+from mobilerun_core import Action, AsyncDevice
 from workflows import Context
 
 from mobilerun_agents.agent.tools.atomic import AtomicTool
@@ -10,7 +10,7 @@ from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.prompts import render_prompt
 
 from .base import ActionSelector, Selection
-from .decision_model.base import DecisionSelector, requires_typed_completion
+from .decision_model.base import DecisionSelector
 from .llm.calls import InvalidResponse
 
 
@@ -22,11 +22,14 @@ class DelegatingSelector(ActionSelector):
     ) -> None:
         self.primary, self.delegate = primary, delegate
         self._extra = (
-            AtomicTool("delegate", label=render_prompt("assets/prompts/delegate/option.jinja2")),
+            AtomicTool(
+                Action("delegate", {}, "tool"),
+                label=render_prompt("assets/prompts/delegate/option.jinja2"),
+            ),
         )
 
     async def select(
-        self, ctx: Context[AgentState], device: Device, memory: Memory, registry: ToolRegistry
+        self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry
     ) -> Selection:
         state = await ctx.store.get_state()
         if state.current is None:
@@ -45,7 +48,7 @@ class DelegatingSelector(ActionSelector):
                     render_prompt("assets/prompts/delegate/invalid.jinja2", kind="parameters")
                 )
         elif not (
-            requires_typed_completion(registry)
+            registry.requires_typed_completion
             and any(
                 call.tool_name == "complete" and call.tool_kwargs.get("success") is True
                 for call in selection.calls
@@ -59,7 +62,7 @@ class DelegatingSelector(ActionSelector):
     async def _select_delegate(
         self,
         ctx: Context[AgentState],
-        device: Device,
+        device: AsyncDevice,
         memory: Memory,
         registry: ToolRegistry,
     ) -> Selection:
@@ -69,6 +72,7 @@ class DelegatingSelector(ActionSelector):
                 render_prompt("assets/prompts/delegate/invalid.jinja2", kind="recursive")
             )
         if selection.thought and selection.thought.strip():
+            _, safe_thought = registry.redact_selection(selection.calls, selection.thought)
             async with ctx.store.edit_state() as state:
-                state.delegate_intent = selection.thought.strip()
+                state.delegate_intent = (safe_thought or "").strip()
         return selection

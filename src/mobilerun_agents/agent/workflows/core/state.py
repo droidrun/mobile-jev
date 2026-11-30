@@ -1,11 +1,14 @@
-from typing import Literal
+import json
+from typing import Literal, cast
 
-from llama_index.core.tools import ToolSelection
 from mobilerun.models.context import JSONValue
-from pydantic import BaseModel, Field
+from mobilerun.utils.redaction import Redactor
+from mobilerun_core import Action
+from pydantic import BaseModel, ConfigDict, Field
 
 from mobilerun_agents.config.settings import DEFAULT_MAX_STEPS
 
+from .privacy import mask_value
 from .snapshot import StepSnapshot
 
 
@@ -18,32 +21,54 @@ class JevAbstention(BaseModel):
     choices: str
 
 
-class Outcome(BaseModel):
+class TerminalStatus(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     success: bool
     message: str | None = None
     reason: str
-    output: JSONValue = None
     jev_abstention: JevAbstention | None = None
+
+
+class Outcome(BaseModel):
+    """Internal result, carrying schema-checked JSON until the public result is built."""
+
+    status: TerminalStatus
+    output: JSONValue = None
+
+    @classmethod
+    def completed(
+        cls,
+        success: bool,
+        message: str | None,
+        raw_output: object,
+        schema: type[BaseModel] | None,
+    ) -> "Outcome":
+        status = TerminalStatus(success=success, message=message, reason="complete")
+        if not success or schema is None:
+            return cls(status=status)
+        # Keep the input shape so alias-only models can still validate after masking.
+        schema.model_validate_json(json.dumps(raw_output), strict=True)
+        return cls(status=status, output=cast(JSONValue, raw_output))
+
+    def redacted(self, redactor: Redactor) -> "Outcome":
+        return Outcome(
+            status=self.status.model_copy(
+                update={"message": mask_value(self.status.message, redactor)}
+            ),
+            output=mask_value(self.output, redactor),
+        )
 
 
 class ActionRecord(BaseModel):
     step: int
-    call: ToolSelection
+    action: Action
+    call_id: str
     ok: bool
     summary: str
     thought: str | None = None
     before: StepSnapshot
     screen_changed: bool | None = None
-
-
-def clear_latest_action_screenshots(actions: list[ActionRecord]) -> None:
-    """Release the preceding batch's images before replacing it with a new batch."""
-    if actions:
-        step = actions[-1].step
-        for record in reversed(actions):
-            if record.step != step:
-                break
-            record.before.screenshot = None
 
 
 class AgentState(BaseModel):
@@ -56,7 +81,11 @@ class AgentState(BaseModel):
     repair: str | None = None
     retry_with_delegate: bool = False
     delegate_intent: str = ""
-    outcome: Outcome | None = None
+    outcome: TerminalStatus | None = None
+
+    @property
+    def step_count(self) -> int:
+        return self.actions[-1].step if self.actions else 0
 
 
 class FailureSummary(BaseModel):
@@ -68,11 +97,8 @@ class FailureSummary(BaseModel):
 
 class SubgoalResult(BaseModel):
     subgoal: str
-    success: bool
-    message: str | None = None
-    reason: str
+    status: TerminalStatus
     summary: FailureSummary | None = None
-    jev_abstention: JevAbstention | None = None
     before_screen: tuple[str | None, str | None] | None = None
     after_screen: tuple[str | None, str | None] | None = None
     screen_changed: bool | None = None

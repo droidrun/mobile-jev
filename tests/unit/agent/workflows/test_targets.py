@@ -1,12 +1,13 @@
 import pytest
-from llama_index.core.tools import ToolSelection
-from mobilerun.core.state.ui_state import UIState
+from mobilerun_core import Action
 
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState
-from mobilerun_agents.agent.workflows.core.targets import element_at, element_label, target
+from mobilerun_agents.agent.workflows.core.utils.targets.elements import element_at, element_label
+from mobilerun_agents.agent.workflows.core.utils.targets.labels import target
 from mobilerun_agents.agent.workflows.guards import Stop, check
 from mobilerun_agents.config.user_config import AgentConfig
+from tests.unit.screen_fixtures import projected_element, screen_view
 
 
 @pytest.mark.parametrize(
@@ -41,13 +42,17 @@ from mobilerun_agents.config.user_config import AgentConfig
     ],
 )
 def test_editable_and_password_labels_never_use_current_values(node, expected):
-    assert element_label({"text": "private", "value": "private", **node}) == expected
+    assert (
+        element_label(projected_element({"text": "private", "value": "private", **node}))
+        == expected
+    )
 
 
 def test_focus_metadata_protects_a_tree_node_with_no_editable_flag():
     node = {"index": 1, "className": "View", "resourceId": "field", "text": "private"}
-    ui = UIState(
-        [node], "", "", {"isEditable": True, "focusedElement": {"resourceId": "field"}}, 100, 100
+    ui = screen_view(
+        elements=(node,),
+        focused_index=1,
     )
     assert target(record(ui, 1, "tap_element", index=1)) == 'View "field"'
 
@@ -62,7 +67,7 @@ def test_stuck_uses_hits_or_grid_instead_of_labels_or_exact_pixels(mode):
             {"index": 2, "className": "Button", "text": "Continue", "bounds": "48,0,100,50"},
         ]
     )
-    ui = UIState(nodes, "", "", {}, 100, 100)
+    ui = screen_view(elements=tuple(nodes), input_size=(100, 100))
     actions = []
     for i in range(5):
         if mode == "distinct_indexed":
@@ -76,23 +81,24 @@ def test_stuck_uses_hits_or_grid_instead_of_labels_or_exact_pixels(mode):
     )
 
 
-@pytest.mark.parametrize("blocker", [False, True])
-def test_point_targets_unique_unblocked_control(blocker):
+@pytest.mark.parametrize("hidden", [False, True])
+def test_point_targets_unique_visible_control(hidden):
     small = {"index": 1, "bounds": "10,10,20,20"}
     foreground = {"index": 2, "bounds": "0,0,100,100"}
-    if blocker:
-        small["tapBlockers"] = [foreground["bounds"]]
+    if hidden:
+        small["isVisibleToUser"] = False
         elements = [foreground, small]
     else:
         elements = [small, foreground]
-    ui = UIState(elements, "", "", {}, 100, 100)
-    assert element_at(ui, (15, 15)) is (foreground if blocker else None)
+    ui = screen_view(elements=tuple(elements), input_size=(100, 100))
+    assert element_at(ui, (15, 15)) == (projected_element(foreground) if hidden else None)
 
 
 def record(ui, step, name, **args):
     return ActionRecord(
         step=step,
-        call=ToolSelection(tool_id=str(step), tool_name=name, tool_kwargs=args),
+        action=Action(name, args, "tool"),
+        call_id=str(step),
         before=StepSnapshot(ui=ui),
         ok=True,
         summary="",
@@ -100,7 +106,7 @@ def record(ui, step, name, **args):
     )
 
 
-def test_ios_projected_siblings_without_draw_order_use_grid_but_respect_blockers():
+def test_ios_projected_siblings_without_draw_order_use_grid_but_children_take_priority():
     button = {
         "index": 0,
         "type": "Button",
@@ -116,14 +122,12 @@ def test_ios_projected_siblings_without_draw_order_use_grid_but_respect_blockers
         "bounds": "0,0,100,100",
         "rect": "0,0,100,100",
     }
-    ui = UIState([button, container], "", "", {}, 100, 100)
+    ui = screen_view(elements=(button, container), input_size=(100, 100))
     assert element_at(ui, (30, 30)) is None
     assert target(record(ui, 1, "tap", x=30, y=30)) == "(30, 30)"
     calls = [record(ui, step, "tap", x=x, y=30) for step, x in enumerate(range(30, 35))]
     assert check(AgentState(actions=calls), AgentConfig()) == Stop("stuck")
-    container["tapBlockers"] = [button["bounds"]]
-    assert element_at(ui, (30, 30)) is button
-    container.pop("tapBlockers")
-    container["children"] = [button]
-    ui.elements = [container]
-    assert element_at(ui, (30, 30)) is button
+    child = projected_element(button, parent_index=1)
+    assert (
+        element_at(screen_view(elements=(projected_element(container), child)), (30, 30)) == child
+    )

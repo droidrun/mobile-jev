@@ -5,7 +5,7 @@ from pydantic import Field, field_validator
 from workflows.events import Event
 
 from .workflows.core.privacy import mask_value
-from .workflows.core.state import ActionRecord, Outcome, SubgoalResult
+from .workflows.core.state import ActionRecord, SubgoalResult
 
 
 class Observed(Event):
@@ -52,7 +52,6 @@ class Detail(Event):
 
 
 class Finished(Event):
-    outcome: Outcome
     steps: int
     planner_turns: int | None = None
     budget: int | None = None

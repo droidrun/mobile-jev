@@ -8,11 +8,8 @@ from mobilerun.cli.base.prompts import SelectChoice
 from pydantic import ValidationError
 
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import (
-    PROVIDER_KINDS,
-    MobileConfig,
-    profile_validation_message,
-)
+from mobilerun_agents.config.user_config import PROVIDER_KINDS, MobileConfig
+from mobilerun_agents.config.utils.validation.profile import profile_validation_message
 
 PROVIDERS = sorted(PROVIDER_KINDS)
 VISION_MODES = ["off", "on", "only"]

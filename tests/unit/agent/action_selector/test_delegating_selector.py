@@ -1,20 +1,26 @@
 import pytest
 from llama_index.core.tools import ToolSelection
-from mobilerun.config.user_config import TelemetryConfig
-from mobilerun.core.state.base import StateProvider
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.models.screen import ScreenView
 from pydantic import BaseModel
 
 from mobilerun_agents.agent.action_selector import ActionSelector, DelegatingSelector, Selection
 from mobilerun_agents.agent.action_selector.decision_model.base import Decision, DecisionSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.operators import AgentOperator
-from mobilerun_agents.agent.tools.registry import build_registry
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
+from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import MobileConfig, ToolsConfig
+from mobilerun_agents.config.user_config import MobileConfig, TelemetryConfig, ToolsConfig
 from mobilerun_agents.errors import SelectorCannotServe
 from tests.unit.agent.action_selector.fixtures import Turn
-from tests.unit.device_fixtures import MemoryDevice
+from tests.unit.device_fixtures import fake_device
+
+
+def _turn(goal="Test"):
+    device = fake_device()
+    registry = ToolRegistry.from_tools(device, (), ToolsConfig(), native_names={"wait"})
+    return Turn(goal, device=device, registry=registry, snapshot=StepSnapshot(ui=ScreenView()))
 
 
 def pick(name, **args):
@@ -53,7 +59,7 @@ class Model:
                 if item.action.name == name
                 and (
                     self.completion_success is None
-                    or item.action.parameters.get("success") is self.completion_success
+                    or item.action.arguments.get("success") is self.completion_success
                 )
             ),
             confidence=confidence,
@@ -64,7 +70,7 @@ class Model:
 
 @pytest.mark.anyio
 async def test_standalone_jev_does_not_offer_delegate():
-    turn = Turn()
+    turn = _turn()
     model = Model(("wait", 0.9))
     assert (await turn.select(DecisionSelector(model, "off"))).calls[0].tool_name == "wait"
     assert "delegate" not in {candidate.action.name for candidate in model.requests[0].options}
@@ -72,14 +78,14 @@ async def test_standalone_jev_does_not_offer_delegate():
 
 @pytest.mark.anyio
 async def test_delegate_retry_does_not_reask_primary():
-    turn = Turn()
+    turn = _turn()
     model = Model(("delegate", 0.9))
     delegate = Stub(InvalidResponse("invalid"), Selection(calls=[pick("wait")]))
     selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
     with pytest.raises(InvalidResponse, match="invalid"):
         await selector.select(turn.ctx, turn.device, turn.memory, turn.registry)
     turn.state.repairs = 1
-    restored = Turn()
+    restored = _turn()
     restored.state = turn.state.model_copy(deep=True)
     result = await restored.select(selector)
     assert result.calls == [pick("wait")]
@@ -88,7 +94,7 @@ async def test_delegate_retry_does_not_reask_primary():
 
 @pytest.mark.anyio
 async def test_low_confidence_abstains_even_when_jev_picked_delegate():
-    turn = Turn()
+    turn = _turn()
     delegate = Stub()
     selector = DelegatingSelector(
         DecisionSelector(Model(("delegate", 0.2)), "off", min_confidence=0.7), delegate
@@ -100,7 +106,7 @@ async def test_low_confidence_abstains_even_when_jev_picked_delegate():
 
 @pytest.mark.anyio
 async def test_explicit_option_calls_delegate_but_completion_is_jevs():
-    turn = Turn()
+    turn = _turn()
     model = Model(("delegate", 0.9), ("complete", 0.8))
     model.max_options = 1
     delegate = Stub(Selection(calls=[pick("wait")], thought="The status page shows 42."))
@@ -111,13 +117,35 @@ async def test_explicit_option_calls_delegate_but_completion_is_jevs():
     option = next(candidate for candidate in request.options if candidate.action.name == "delegate")
     assert option.description == "hand this step to the LLM, e.g. to type text or open a URL"
     assert "delegate" not in request.registry and "delegate" not in turn.registry.by_name
-    restored = Turn()
+    restored = _turn()
     restored.state = turn.state.model_copy(deep=True)
-    restored.observe(turn.state.current.ui)
+    restored.observe(turn.state.current)
     result = await restored.select(selector)
     assert result.calls[0].tool_kwargs["message"] == "Jev result"
     assert model.requests[1].intent == "The status page shows 42."
     assert len(delegate.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_delegate_intent_never_persists_or_forwards_a_registered_code():
+    turn = _turn()
+    code = "482731"
+    turn.registry.redactor.remember_codes(code)
+    model = Model(("delegate", 0.9), ("wait", 0.9))
+    delegate = Stub(Selection(calls=[pick("wait")], thought=f"The code is {code}."))
+    selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
+
+    await turn.select(selector)
+    serialized = turn.state.model_dump_json()
+    restored = _turn()
+    restored.state = AgentState.model_validate_json(serialized)
+    restored.observe(turn.state.current)
+    await restored.select(selector)
+
+    persisted = code in serialized
+    assert not persisted, "Verification code persisted in workflow state"
+    redacted = model.requests[1].intent == "The code is ***."
+    assert redacted, "Primary selector did not receive the masked intent"
 
 
 @pytest.mark.parametrize(
@@ -125,7 +153,7 @@ async def test_explicit_option_calls_delegate_but_completion_is_jevs():
 )
 @pytest.mark.anyio
 async def test_invalid_delegate_calls_do_not_route(calls):
-    turn = Turn()
+    turn = _turn()
 
     class InvalidPrimary(DecisionSelector):
         async def select(self, ctx, device, memory, registry, **kwargs):
@@ -138,7 +166,7 @@ async def test_invalid_delegate_calls_do_not_route(calls):
 
 @pytest.mark.anyio
 async def test_recursive_delegate_becomes_repair():
-    turn = Turn()
+    turn = _turn()
     selector = DelegatingSelector(
         DecisionSelector(Model(("delegate", 0.9)), "off"), Stub(Selection(calls=[pick("delegate")]))
     )
@@ -152,8 +180,8 @@ class Output(BaseModel):
 
 @pytest.mark.anyio
 async def test_typed_success_delegates_selection_and_repair():
-    turn = Turn()
-    turn.registry = build_registry(turn.device, [], ToolsConfig(), output_model=Output)
+    turn = _turn()
+    turn.registry = ToolRegistry.from_tools(turn.device, [], ToolsConfig(), output_model=Output)
     model = Model(("complete", 0.9), completion_success=True)
     typed_completion = pick("complete", success=True, message=None, output={"count": 42})
     delegate = Stub(InvalidResponse("redo typed completion"), Selection(calls=[typed_completion]))
@@ -171,8 +199,10 @@ async def test_typed_success_delegates_selection_and_repair():
 @pytest.mark.parametrize("output_model,success", [(Output, False), (None, True)])
 @pytest.mark.anyio
 async def test_completion_stays_with_primary_when_it_needs_no_typed_output(output_model, success):
-    turn = Turn()
-    turn.registry = build_registry(turn.device, [], ToolsConfig(), output_model=output_model)
+    turn = _turn()
+    turn.registry = ToolRegistry.from_tools(
+        turn.device, [], ToolsConfig(), output_model=output_model
+    )
     model = Model(("complete", 0.9), completion_success=success)
     selector = DelegatingSelector(DecisionSelector(model, "off"), Stub())
 
@@ -184,8 +214,8 @@ async def test_completion_stays_with_primary_when_it_needs_no_typed_output(outpu
 
 @pytest.mark.anyio
 async def test_bare_selector_rejects_typed_output_before_asking_model():
-    turn = Turn()
-    turn.registry = build_registry(turn.device, [], ToolsConfig(), output_model=Output)
+    turn = _turn()
+    turn.registry = ToolRegistry.from_tools(turn.device, [], ToolsConfig(), output_model=Output)
     model = Model(("wait", 0.9))
 
     with pytest.raises(SelectorCannotServe, match="typed output.*LLM selector or a delegate"):
@@ -195,13 +225,10 @@ async def test_bare_selector_rejects_typed_output_before_asking_model():
 
 @pytest.mark.anyio
 async def test_agent_operator_surfaces_bare_selector_typed_output_error():
-    class Screen(StateProvider):
-        async def get_state(self) -> UIState:
-            return UIState([{"index": 1}], "screen", "", {}, 100, 200)
-
-    device = MemoryDevice()
-    device._set_state_provider(Screen(device))
     operator = AgentOperator(selector=DecisionSelector(Model(("wait", 0.9)), "off"))
-    with ConfigLoader.override(MobileConfig(analytics=TelemetryConfig(enabled=False))):
-        with pytest.raises(SelectorCannotServe, match="typed output.*LLM selector or a delegate"):
-            await operator.execute(device, "Count the results", output=Output, timeout=5)
+    async with fake_device() as device:
+        with ConfigLoader.override(MobileConfig(analytics=TelemetryConfig(enabled=False))):
+            with pytest.raises(
+                SelectorCannotServe, match="typed output.*LLM selector or a delegate"
+            ):
+                await operator.do(device, "Count the results", output=Output, timeout=5)

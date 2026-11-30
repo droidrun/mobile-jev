@@ -8,8 +8,10 @@
 
 - `__init__.py` — Package marker.
 - `README.md` — Module overview.
-- `user_config.py` — Typed agent, model profile, tool, memory, analytics, tracing and recording settings.
+- [`user_config/`](user_config/README.md) — typed agent, model profile, tool, memory, analytics, tracing and recording settings.
+- [`utils/`](utils/README.md) — safe configuration error rendering.
 - `loader.py` — Read `agents.yaml` in the Mobilerun config directory, or an explicit path. Saves store only non-default choices. `ConfigLoader.update(edit)` holds a file lock from load through atomic replacement and leaves the base device config alone.
+- `migration.py` — One-time import of supported settings from the old shared config.
 - `settings.py` — Runtime defaults, environment-backed settings and masked Langfuse keys.
 - `paths.py` — Packaged asset and caller-relative path resolution.
 - `prompts.py` — Resolves templates and renders them in an immutable sandbox. Missing variables raise an error.
@@ -35,7 +37,7 @@ config.agent.max_steps = 10
 config.memory.token_limit = 8000
 ```
 
-`agents.yaml` stores choices, not credentials. Use `agent providers add` for keys. Profile base URLs cannot include userinfo, a query string, or a fragment. There is no free-form profile options field. A setup names either a selector or both a planner and executor. Only a decision model selector or executor can have a delegate. The planner and delegate always name LLM profiles.
+Profiles in `agents.yaml` store choices, not credentials. Use `agent providers add` for model provider keys. Profile base URLs cannot include userinfo, a query string, or a fragment. There is no free-form profile options field. A setup names either a selector or both a planner and executor. Only a decision model selector or executor can have a delegate. The planner and delegate always name LLM profiles.
 
 ```yaml
 profiles:
@@ -57,17 +59,47 @@ blocks for each role. Put block-specific settings under `options.<block_name>`:
 memory:
   executor:
     options:
-      last_step: {screenshot: true}
       history: {steps: 5}
   planner:
     options:
       subgoal_history: {subgoals: 5}
 ```
 
-These values are the defaults. Move `memory.executor.last_step_screenshot`,
-`memory.executor.history`, and `memory.planner.history` to the corresponding
-paths above; the old keys are no longer accepted. For other removed keys,
-recreate profiles and setups with the new commands. There is no automatic migration.
+These history values are the defaults. Move `memory.executor.history` and
+`memory.planner.history` to the corresponding paths above. Remove the old
+`memory.executor.last_step_screenshot` key: memory no longer includes prior
+screenshots. If your config already uses `memory.executor.options.last_step.screenshot`,
+omit it or set it to `false`. Set `vision: on` on the model profile to include
+the current screen in the selector prompt instead.
+
+### Upgrading from a shared `config.yaml`
+
+On the first default load or edit, if `agents.yaml` is missing or empty, the add-on
+imports supported agent settings from `config.yaml` in the same config directory
+(or the source selected by `MOBILERUN_CONFIG`). It never changes the source. A
+successful import writes `_legacy_imported: true` to `agents.yaml`; normal saves
+keep that marker. An existing nonempty `agents.yaml` or a load with an explicit
+agent config path is never replaced by the importer.
+
+The import converts supported LLM profile fields and creates a default setup from
+the old fast-agent profile or planning roles when available. It also brings over
+supported agent and tool options, telemetry opt-out, and tracing settings (including
+explicit Langfuse overrides, in a private file). An
+explicit `logging.save_trajectory: none` disables agent recording; `step` and
+`action` enable the new recording format. Compatible bundled prompt references
+are updated, and existing CWD-relative overrides become absolute paths.
+
+Use model tool names in `tools.exclude`, for example `[tap_element, tap, type,
+start_app, key, list_apps]`. The importer translates legacy names with a current
+counterpart. Area taps and long presses have no separate built-in model tools.
+Existing `input_text` exclusions are normalized to `type` when loaded.
+
+Review the resulting setup before running an agent. Legacy external-agent and
+MCP definitions, retired agent modes, unsupported prompts and trajectory output
+options, and provider credentials or custom profile `kwargs` stay in the old
+file. Set provider keys with `agent providers add` and recreate any unsupported
+profiles or setups with `agent profiles add` and `agent configure`. To retry an
+import, move your `agents.yaml` aside first; do not delete the source file.
 
 ### Recording
 
@@ -78,6 +110,6 @@ recording:
 
 Agent recording is on by default. `MOBILERUN_AGENT_RECORDING_ENABLED` overrides the YAML value; the operator's `record=` argument (or `agent run --no-record`) takes precedence over both. Stealth vetoes recording regardless of settings.
 
-Recorded runs are saved under `<MOBILERUN_RUNS_DIR>/<run_id>/`, defaulting to `<MOBILERUN_USER_CONFIG_DIR>/runs`. `ExecutionResult.trajectory_path` locates the recording. The agent auto-wraps plain devices for actions-only capture and adds only `agent.json`; its prompt screenshots stay in memory. An explicit full recorder also saves screen evidence, including unredacted screenshots. Macros use `MOBILERUN_MACRO_DIRECTORY`.
+Recorded runs are saved under `<MOBILERUN_RUNS_DIR>/<run_id>/`, defaulting to `<MOBILERUN_USER_CONFIG_DIR>/runs`. `ExecutionResult.trajectory_path` locates the recording. For actions-only capture, the recorder installs hooks on the original device handle. The agent adds only `agent.json`; its prompt screenshots stay in memory. An explicit full recorder also saves screen evidence, including unredacted screenshots. Macros use `MOBILERUN_MACRO_DIRECTORY`.
 
 **Depends on / used by:** Depends on shared base configuration and Pydantic. Relative prompt paths resolve only inside the add-on package; set a prompt field to an absolute path to override a bundled prompt. Providers, services, workflows and entry points consume these models.

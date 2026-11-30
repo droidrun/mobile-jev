@@ -9,23 +9,27 @@ from llama_index.core.base.llms.types import ImageBlock, TextBlock
 from llama_index.core.llms import ChatMessage
 from llama_index.core.memory import InsertMethod, Memory, StaticMemoryBlock
 from llama_index.core.tools import ToolSelection
-from mobilerun.core.state.ui_state import UIState
 from mobilerun.models.context import ContextItem
-from mobilerun.utils.redaction import secret_scope
+from mobilerun.models.recording import Fingerprint
+from mobilerun.models.screen import ProjectedElement, ScreenView
+from mobilerun_core import Action
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from mobilerun_agents.agent.memory import memory as memory_module
+from mobilerun_agents.agent.memory import read_memory
 from mobilerun_agents.agent.memory.blocks.app_cards import AppCardBlock
 from mobilerun_agents.agent.memory.blocks.goal import GoalBlock
 from mobilerun_agents.agent.memory.blocks.history import HistoryBlock
 from mobilerun_agents.agent.memory.blocks.last_step import LastStepBlock
-from mobilerun_agents.agent.memory.memory import build_executor_memory, build_planner_memory
+from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.memory.utils.rendering.template import BlockPrompt
+from mobilerun_agents.agent.memory.utils.storage import engine as storage
 from mobilerun_agents.agent.tools import tool
-from mobilerun_agents.agent.tools.registry import build_registry
+from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState, PlanningState
 from mobilerun_agents.config.user_config import MobileConfig
-from tests.unit.agent.action_selector.fixtures import Store, Turn
+from tests.unit.agent.action_selector.fixtures import Store
+from tests.unit.device_fixtures import fake_device
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +44,7 @@ def no_network(monkeypatch):
 @pytest.fixture
 def snapshot():
     return StepSnapshot(
-        ui=UIState([], "", "", {"packageName": "mail", "activityName": "Inbox"}, 0, 0),
+        ui=ScreenView(phone_state={"packageName": "mail", "activityName": "Inbox"}),
         device_context=[ContextItem(source="battery", kind="status", data={"level": 63})],
     )
 
@@ -141,7 +145,7 @@ def test_read_memory_renders_the_latest_persisted_state():
         ctx = SimpleNamespace(
             store=SimpleNamespace(get_state=AsyncMock(side_effect=[first, second]))
         )
-        memory = build_executor_memory(MobileConfig(), "android")
+        memory = RunMemory.for_executor(MobileConfig(), "android")
         try:
             assert "Find order" in (await read_memory(memory, ctx))[0].content
             messages = await read_memory(memory, ctx)
@@ -152,12 +156,15 @@ def test_read_memory_renders_the_latest_persisted_state():
     asyncio.run(check())
 
 
-def test_setup_helper_builds_pinned_static_memory():
-    from mobilerun_agents.agent.memory.registry import build_setup_block
-
-    block = build_setup_block("setup instructions")
-    assert (block.name, block.priority) == ("setup", 0)
-    assert asyncio.run(block.aget()) == [TextBlock(text="setup instructions")]
+@pytest.mark.anyio
+async def test_executor_setup_builds_pinned_static_memory():
+    memory = RunMemory.for_executor(MobileConfig(), "android")
+    try:
+        setup = memory.memory_blocks[0]
+        assert (setup.name, setup.priority) == ("setup", 0)
+        assert (await setup.aget())[0].text.startswith("You are the executor.")
+    finally:
+        await memory.aclose()
 
 
 def test_goal_renders_planning_state_and_last_step_is_empty_before_acting():
@@ -169,11 +176,18 @@ def test_goal_renders_planning_state_and_last_step_is_empty_before_acting():
 
 def test_history_window_groups_calls_and_truncates_oldest_first(snapshot):
     async def check():
-        snapshot.ui.elements.append({"index": 19, "text": "Search on eBay", "className": "Button"})
+        snapshot.ui = snapshot.ui.model_copy(
+            update={
+                "elements": (
+                    ProjectedElement(index=19, label="Search on eBay", class_name="Button"),
+                )
+            }
+        )
         actions = [
             ActionRecord(
                 step=step,
-                call=ToolSelection(tool_id=str(step), tool_name=name, tool_kwargs={"index": 19}),
+                action=Action(name, {"index": 19}, "tool"),
+                call_id=str(step),
                 ok=ok,
                 summary="not the compact label",
                 before=snapshot,
@@ -201,38 +215,38 @@ def test_history_window_groups_calls_and_truncates_oldest_first(snapshot):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("screenshot_enabled", [True, False])
-def test_executor_config_and_last_step_content(snapshot, screenshot_enabled, tmp_path):
+def test_executor_config_and_last_step_content(snapshot, tmp_path):
     async def check():
         config = MobileConfig(
             memory={
                 "executor": {
                     "blocks": ["setup", "last_step", "goal"],
-                    "options": {"last_step": {"screenshot": screenshot_enabled}},
+                    "options": {"last_step": {"screenshot": False}},
                 }
             }
         )
-        memory = build_executor_memory(config, "android")
-        snapshot.ui.phone_state.update(focusedElement={"text": "Search"}, keyboardVisible=True)
-        snapshot.screenshot = ImageBlock(image=b"fake screenshot")
+        memory = RunMemory.for_executor(config, "android")
+        snapshot.ui = snapshot.ui.model_copy(
+            update={
+                "phone_state": {**snapshot.ui.phone_state, "keyboardVisible": True},
+                "elements": (ProjectedElement(index=19, hint="Search"),),
+                "focused_index": 19,
+            }
+        )
         after = StepSnapshot(
-            ui=UIState(
-                [],
-                "",
-                "",
-                {
+            ui=ScreenView(
+                phone_state={
                     "packageName": "browser",
                     "activityName": "Results",
                     "keyboardVisible": False,
                 },
-                0,
-                0,
             )
         )
         actions = [
             ActionRecord(
                 step=step,
-                call=ToolSelection(tool_id=name, tool_name=name, tool_kwargs={"index": 19}),
+                action=Action(name, {"index": 19}, "tool"),
+                call_id=name,
                 ok=ok,
                 summary=summary,
                 thought="Find the order",
@@ -259,7 +273,7 @@ def test_executor_config_and_last_step_content(snapshot, screenshot_enabled, tmp
         )
         try:
             assert [block.name for block in memory.memory_blocks] == ["setup", "last_step", "goal"]
-            (message,) = await memory_module.read_memory(memory, ctx)
+            (message,) = await read_memory(memory, ctx)
             text = message.content
             assert [text.index(f"<{name}>") for name in ("setup", "last_step", "goal")] == sorted(
                 text.index(f"<{name}>") for name in ("setup", "last_step", "goal")
@@ -282,7 +296,7 @@ def test_executor_config_and_last_step_content(snapshot, screenshot_enabled, tmp
             ):
                 assert part in text
             assert "Old result" not in text and "<history>" not in text
-            assert (snapshot.screenshot in message.blocks) is screenshot_enabled
+            assert all(not isinstance(block, ImageBlock) for block in message.blocks)
             assert not list(tmp_path.rglob("*.png"))
             print(text)
         finally:
@@ -293,13 +307,13 @@ def test_executor_config_and_last_step_content(snapshot, screenshot_enabled, tmp
 
 def test_shared_engine_keeps_sessions_separate_and_is_caller_owned():
     async def check():
-        engine = memory_module._private_engine()
+        engine = storage.private_engine()
         try:
             config = MobileConfig()
-            first = build_executor_memory(
+            first = RunMemory.for_executor(
                 config, "android", async_engine=engine, session_id="first"
             )
-            second = build_executor_memory(
+            second = RunMemory.for_executor(
                 config, "android", async_engine=engine, session_id="second"
             )
             assert (first.session_id, second.session_id) == ("first", "second")
@@ -315,22 +329,36 @@ def test_shared_engine_keeps_sessions_separate_and_is_caller_owned():
 
 
 def test_repeat_uses_the_matching_snapshot_when_two_actions_share_a_step(snapshot):
-    snapshot.ui.elements.append({"index": 3, "text": "first"})
+    snapshot.ui = snapshot.ui.model_copy(
+        update={"elements": (ProjectedElement(index=3, label="first"),)}
+    )
+    snapshot.fingerprint = Fingerprint(app="mail", activity="Inbox", elements=())
     other = StepSnapshot(
-        ui=UIState([{"index": 4}], "", "", {"packageName": "mail", "activityName": "Sent"}, 0, 0)
+        ui=ScreenView(
+            elements=(ProjectedElement(index=4),),
+            phone_state={"packageName": "mail", "activityName": "Sent"},
+        ),
+        fingerprint=Fingerprint(app="mail", activity="Sent", elements=()),
     )
     calls = [
         ToolSelection(tool_id=str(i), tool_name=name, tool_kwargs={"index": i})
         for i, name in [(3, "tap"), (4, "long_press")]
     ]
     actions = [
-        ActionRecord(step=1, call=call, ok=True, summary="ok", before=before)
+        ActionRecord(
+            step=1,
+            action=Action(call.tool_name, call.tool_kwargs, "tool"),
+            call_id=call.tool_id,
+            ok=True,
+            summary="ok",
+            before=before,
+        )
         for call, before in zip(calls, (snapshot, other), strict=True)
     ]
     state = AgentState(current=snapshot, actions=actions)
 
     async def check():
-        memory = build_executor_memory(MobileConfig(), "android")
+        memory = RunMemory.for_executor(MobileConfig(), "android")
         for current, expected, unexpected in [
             (snapshot, "tap", "long_press"),
             (other, "long_press", "tap"),
@@ -355,7 +383,7 @@ def test_repeat_uses_the_matching_snapshot_when_two_actions_share_a_step(snapsho
 )
 def test_app_cards_follow_executor_block_list_on_supported_platforms(platform, executor, expected):
     config = MobileConfig(memory={"executor": executor} if executor else {})
-    memory = build_executor_memory(config, platform)
+    memory = RunMemory.for_executor(config, platform)
     assert any(block.name == "app_cards" for block in memory.memory_blocks) is expected
     asyncio.run(memory.aclose())
 
@@ -363,7 +391,7 @@ def test_app_cards_follow_executor_block_list_on_supported_platforms(platform, e
 @pytest.mark.parametrize("method", list(InsertMethod))
 def test_blocks_render_notes_but_not_current_device_context(snapshot, method):
     state = AgentState(goal="Find order", notes=["Order is pending"], current=snapshot)
-    memory = build_executor_memory(MobileConfig(memory={"insert_method": method}), "android")
+    memory = RunMemory.for_executor(MobileConfig(memory={"insert_method": method}), "android")
 
     async def check():
         result = await memory.aget(state=state)
@@ -379,13 +407,13 @@ def test_blocks_render_notes_but_not_current_device_context(snapshot, method):
 
 
 def test_default_memory_budget():
-    memory = build_executor_memory(MobileConfig(), "android")
+    memory = RunMemory.for_executor(MobileConfig(), "android")
     assert (memory.token_limit, memory.chat_history_token_ratio) == (30000, 0)
 
 
 def test_executor_first_turn_renders_pinned_memory_under_token_pressure():
     async def check():
-        memory = build_executor_memory(MobileConfig(memory={"token_limit": 1}), "android")
+        memory = RunMemory.for_executor(MobileConfig(memory={"token_limit": 1}), "android")
         try:
             (message,) = await memory.aget(state=AgentState(goal="Find order"))
             assert "Goal: Find order" in message.content
@@ -411,7 +439,8 @@ def test_history_keeps_arguments_and_compact_lookup_result(snapshot):
             actions=[
                 ActionRecord(
                     step=step,
-                    call=ToolSelection(tool_id=str(step), tool_name=name, tool_kwargs=args),
+                    action=Action(name, args, "tool"),
+                    call_id=str(step),
                     ok=True,
                     summary=summary,
                     before=snapshot,
@@ -419,7 +448,7 @@ def test_history_keeps_arguments_and_compact_lookup_result(snapshot):
                 for step, (name, args, summary) in enumerate(calls, 1)
             ]
         )
-        memory = build_executor_memory(MobileConfig(), "android")
+        memory = RunMemory.for_executor(MobileConfig(), "android")
         try:
             (message,) = await memory.aget(state=state)
             assert '{"query":"order","account":"private-recipient"}' in message.content
@@ -439,7 +468,8 @@ def test_executor_truncates_app_cards_before_action_history(snapshot):
             actions=[
                 ActionRecord(
                     step=step,
-                    call=ToolSelection(tool_id=str(step), tool_name="wait", tool_kwargs={}),
+                    action=Action("wait", {}, "tool"),
+                    call_id=str(step),
                     ok=True,
                     summary="Waited",
                     before=snapshot,
@@ -447,7 +477,7 @@ def test_executor_truncates_app_cards_before_action_history(snapshot):
                 for step in (1, 2)
             ],
         )
-        memory = build_executor_memory(MobileConfig(memory={"token_limit": 300}), "android")
+        memory = RunMemory.for_executor(MobileConfig(memory={"token_limit": 300}), "android")
         try:
             (message,) = await memory.aget(state=state)
             assert "<app_cards>" not in message.content
@@ -463,6 +493,12 @@ def test_local_card_mapping_cannot_escape_platform_folder(snapshot, tmp_path):
     folder.mkdir()
     (tmp_path / "outside.md").write_text("private")
     (folder / "app_cards.json").write_text('{"mail":"../outside.md"}')
+    block = AppCardBlock(platform="android", cards_dir=tmp_path)
+    assert asyncio.run(block.aget(state=AgentState(current=snapshot))) == ""
+
+
+def test_local_card_ignores_non_string_package_name(snapshot, tmp_path):
+    snapshot.ui.phone_state["packageName"] = ["mail"]
     block = AppCardBlock(platform="android", cards_dir=tmp_path)
     assert asyncio.run(block.aget(state=AgentState(current=snapshot))) == ""
 
@@ -493,18 +529,18 @@ def test_local_card_uses_platform_and_caches_by_package(snapshot, tmp_path):
 @pytest.mark.parametrize("planner", [False, True])
 def test_builders_share_the_prompt_template_and_private_engine_cleanup(monkeypatch, planner):
     engine = Mock(spec=AsyncEngine)
-    monkeypatch.setattr(memory_module, "_private_engine", lambda: engine)
+    monkeypatch.setattr(storage, "private_engine", lambda: engine)
     config = MobileConfig()
     memory = (
-        build_planner_memory(config, PlanningState(), "android")
+        RunMemory.for_planner(config, PlanningState(), "android")
         if planner
-        else build_executor_memory(config, "android")
+        else RunMemory.for_executor(config, "android")
     )
 
     asyncio.run(memory.aclose())
 
     engine.dispose.assert_awaited_once_with()
-    assert type(memory.memory_blocks_template) is memory_module._BlockPrompt
+    assert type(memory.memory_blocks_template) is BlockPrompt
 
 
 @pytest.fixture
@@ -556,7 +592,7 @@ async def test_entry_point_block_renders_state_in_configured_order(installed_blo
     state = AgentState(goal="Watch private-item")
     ctx = SimpleNamespace(store=SimpleNamespace(get_state=AsyncMock(return_value=state)))
     for _ in range(2):
-        memory = build_executor_memory(config, "ios")
+        memory = RunMemory.for_executor(config, "ios")
         try:
             (message,) = await read_memory(memory, ctx)
             assert message.content.index("<setup>") < message.content.index("<price_watch>")
@@ -574,21 +610,22 @@ async def test_entry_point_block_renders_state_in_configured_order(installed_blo
 @pytest.mark.parametrize("role", ["executor", "planner"])
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_only_configured_notes_block_adds_a_tool(role, enabled):
-    from mobilerun_agents.agent.memory.registry import block_tools
+    from mobilerun_agents.agent.memory.utils.blocks.tools import block_tools
 
     config = (
         MobileConfig(memory={role: {"blocks": ["goal", "notes"]}}) if enabled else MobileConfig()
     )
     state = AgentState() if role == "executor" else PlanningState(notes=["Planner finding"])
     memory = (
-        build_executor_memory(config, "android")
+        RunMemory.for_executor(config, "android")
         if role == "executor"
-        else build_planner_memory(config, state, "android")
+        else RunMemory.for_planner(config, state, "android")
     )
-    turn = Turn()
     ctx = SimpleNamespace(store=Store(AsyncMock(return_value=state)))
     try:
-        registry = build_registry(turn.device, block_tools(memory.memory_blocks), config.tools)
+        registry = ToolRegistry.from_tools(
+            fake_device(), block_tools(memory.memory_blocks), config.tools
+        )
         assert ("note" in registry.by_name) is enabled
         if enabled:
 
@@ -603,8 +640,8 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
             assert await note("  Compare the same edition  ") == "Note saved."
             assert await note("Compare the same edition") == "Note already saved."
             assert await note("   ") == "No note saved: text is empty."
-            with secret_scope("fixture-secret"):
-                assert await note("private value: fixture-secret") == "Note saved."
+            registry.redactor.remember_codes("463729")
+            assert await note("private code: 463 729") == "Note saved."
             saved = await ctx.store.get_state()
             expected = ["Compare the same edition", "***"]
             if role == "planner":
@@ -613,7 +650,7 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
             (message,) = await memory.aget(state=saved)
             assert "<notes>" in message.content
             assert message.content.count("Compare the same edition") == 1
-            assert "fixture-secret" not in message.content
+            assert "463 729" not in message.content
         else:
             (message,) = await memory.aget(state=state)
             assert "<notes>" not in message.content
@@ -624,7 +661,9 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
 
 
 def test_configured_entry_point_block_contributes_tools(installed_blocks):
-    from mobilerun_agents.agent.memory.registry import BlockContext, block_tools, configured_blocks
+    from mobilerun_agents.agent.memory.models import BlockContext
+    from mobilerun_agents.agent.memory.registry import configured_blocks
+    from mobilerun_agents.agent.memory.utils.blocks.tools import block_tools
 
     @tool
     async def check_price() -> str:
@@ -647,7 +686,7 @@ def test_configured_entry_point_block_contributes_tools(installed_blocks):
     )
     config = MobileConfig(memory={"executor": {"blocks": ["goal", "price_watch"]}})
     blocks = configured_blocks(BlockContext("executor", "android", {}, config), {})
-    registry = build_registry(Turn().device, block_tools(blocks), config.tools)
+    registry = ToolRegistry.from_tools(fake_device(), block_tools(blocks), config.tools)
     assert registry.by_name["check_price"].metadata.description == "Read a price from the shop."
 
 
@@ -688,7 +727,7 @@ def test_registry_rejects_invalid_blocks_at_build(
         )
     config = MobileConfig(memory={"executor": {"blocks": [name]}})
     with pytest.raises(ValueError, match=message):
-        build_executor_memory(config, "android")
+        RunMemory.for_executor(config, "android")
 
 
 @pytest.mark.parametrize(("name", "source"), [("goal", "built-in"), ("price_watch", "shop.blocks")])
@@ -699,7 +738,7 @@ def test_operator_factory_cannot_shadow_a_registration(installed_blocks, name, s
     )
     config = MobileConfig(memory={"executor": {"blocks": []}})
     with pytest.raises(ValueError, match=rf"Operator-supplied memory block '{name}'.*{source}"):
-        build_executor_memory(config, "android", extra={name: lambda _: GoalBlock()})
+        RunMemory.for_executor(config, "android", extra={name: lambda _: GoalBlock()})
 
 
 @pytest.mark.parametrize(
@@ -707,7 +746,12 @@ def test_operator_factory_cannot_shadow_a_registration(installed_blocks, name, s
     [
         ("executor", "history", {"steps": 0}, "greater than 0"),
         ("planner", "subgoal_history", {"subgoals": 0}, "greater than 0"),
-        ("executor", "last_step", {"screenshots": False}, "Extra inputs"),
+        (
+            "executor",
+            "last_step",
+            {"screenshot": True},
+            r"memory\.executor\.options\.last_step\.screenshot.*remove.*vision: on",
+        ),
         ("executor", "goal", {"notes": False}, "Extra inputs"),
     ],
 )
@@ -715,6 +759,6 @@ def test_builtin_validates_options_when_built(agent, name, options, message):
     config = MobileConfig(memory={agent: {"blocks": [name], "options": {name: options}}})
     with pytest.raises(ValueError, match=message):
         if agent == "executor":
-            build_executor_memory(config, "android")
+            RunMemory.for_executor(config, "android")
         else:
-            build_planner_memory(config, PlanningState(), "android")
+            RunMemory.for_planner(config, PlanningState(), "android")

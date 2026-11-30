@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from llama_index.core.memory import Memory
 from llama_index.core.tools import BaseTool, ToolSelection
+from mobilerun.core.screen import ScreenSnapshot
 from mobilerun.models.context import JSONValue
 from workflows import Context
 
@@ -33,6 +34,15 @@ class Finish:
 
 
 class Planner(ABC):
+    @property
+    def wants_screenshot(self) -> bool:
+        """Whether planning observations should request pixels; default to the usual capture."""
+        return True
+
+    def with_screen(self, screen: ScreenSnapshot | None) -> "Planner":
+        """Bind optional live screen evidence for one turn, outside the context store."""
+        return self
+
     def with_tools(self, tools: tuple[BaseTool, ...], feedback: str | None) -> "Planner":
         """Bind optional memory tools and the previous tool result for one turn."""
         return self

@@ -2,8 +2,7 @@
 
 from collections.abc import Collection
 
-from mobilerun.core.state.base import StateProvider
-from mobilerun.core.state.ui_state import UIState
+from mobilerun.models.screen import ModelGeometry
 
 from mobilerun_agents.config.prompts import render_prompt
 
@@ -20,20 +19,13 @@ def coordinate_pairs(fields: Collection[str]) -> tuple[tuple[str, str], ...]:
     return ()
 
 
-def device_dimensions(ui: UIState, screenshot_only: bool) -> tuple[int, int]:
-    if screenshot_only and not ui.use_normalized:
-        return round(ui.screen_width * ui.coordinate_scale_x), round(
-            ui.screen_height * ui.coordinate_scale_y
-        )
-    return ui.screen_width, ui.screen_height
-
-
-def check_point(x: int, y: int, ui: UIState, provider: StateProvider) -> tuple[int, int]:
-    if provider.requires_active_contract_for_coords and not ui.coordinate_contract_active:
+def check_point(x: int, y: int, geometry: ModelGeometry) -> tuple[int, int]:
+    size = geometry.input_size
+    if size is None:
         raise CoordinateError(
             render_prompt("assets/prompts/tools/coordinate_error.jinja2", kind="inactive")
         )
-    width, height = device_dimensions(ui, provider.requires_coordinate_tools)
+    width, height = size
     if not (0 <= x < width and 0 <= y < height):
         raise CoordinateError(
             render_prompt(

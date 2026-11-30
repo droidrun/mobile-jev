@@ -1,10 +1,10 @@
-"""Give the agent a tool that reads a local inventory label."""
+"""Give the agent a local inventory tool. Running this uses model tokens."""
 
 import asyncio
 
-from mobilerun import AndroidDevice
-from mobilerun.core.extensions import Extension, action
+from mobilerun.core.extensions import Extension, function
 from mobilerun.models.results import ExecutionResult
+from mobilerun_core import AsyncMobilerun
 from pydantic import BaseModel
 
 from mobilerun_agents import AgentOperator
@@ -18,20 +18,23 @@ GOAL = "Read the inventory label with the bench tool and report it."
 class Bench(Extension):
     default_name = "bench"
 
-    @action
+    @function
     async def inventory_label(self) -> str:
         """Read the inventory label for this bench."""
         return LABEL
 
 
 async def main() -> None:
-    async with AndroidDevice(DEVICE_ID) as device:
-        bench = await Bench().bind(device)
+    async with AsyncMobilerun() as run:
+        device = await run.connect(DEVICE_ID, backend="local-android-adb")
+        bench = Bench()
         try:
-            result: ExecutionResult[BaseModel] = await AgentOperator().execute(device, GOAL)
+            result: ExecutionResult[BaseModel] = await AgentOperator(extensions=(bench,)).do(
+                device, GOAL
+            )
             print(result.success, result.answer)
         finally:
-            await bench.unbind()
+            await bench.close()
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
 **Contents:**
 
 - `__init__.py` — package marker; import the public API from `mobilerun_agents`.
+- `approval.py` — checks whether the selector configuration offers indexed taps and scopes consent to one active run on the selected device handle.
 - `events.py` — shared raw events written by workflows and selectors and consumed at the output boundary.
 - `operators/` — agent and external plugin operators.
 - `workflows/` — observation, action and completion steps.
@@ -15,8 +16,18 @@
 - `memory/` — live prompt context.
 - `analytics/`, `logs/`, `auth/` — telemetry, console output and API keys.
 
-**Examples:** `await AgentOperator().execute(device, "Read the battery level", max_steps=10)`.
+**Examples:**
 
-The agent only writes `agent.json` alongside an active core recording; prompt screenshots stay in memory. A plain device is wrapped for actions-only capture by default. Pass an explicit full recorder for before/after evidence, including unredacted screenshots. See [recording options](../../../README.md#saved-data-and-diagnostics).
+Run one instruction on a caller-owned `mobilerun_core.AsyncDevice`. This can use LLM tokens.
 
-**Depends on / used by:** The operator composes workflows and services atop the base device. Python callers, CLI and macro recovery use it.
+```python
+from mobilerun_agents import AgentOperator
+
+result = await AgentOperator().do(device, "Read the battery level", max_steps=10)
+```
+
+Pass extension instances explicitly with `AgentOperator(extensions=[vault])`.
+
+The agent only writes `agent.json` alongside an active recording; prompt screenshots stay in memory. Actions-only recording installs hooks on the same device. Use `full_evidence=True` for before/after evidence, including unredacted screenshots, or pass an already-entered recorder for the same device. See [recording options](../../../README.md#saved-data-and-diagnostics).
+
+**Depends on / used by:** The operator composes workflows and services atop the core device. Python callers, CLI and macro recovery use it.

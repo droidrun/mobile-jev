@@ -1,121 +1,69 @@
-"""Tests for the a11y+vision coordinate contract (issue #350).
-
-When vision is enabled on AndroidStateProvider, the screenshot the agents
-attach is resized (with a labeled grid) into a deterministic display space;
-the provider declares that space in formatted_text, emits model-facing
-bounds in it, and convert_point scales the model's coordinates back to
-native device pixels. Element-index taps keep using native bounds.
-"""
+"""Android vision pixels and native input pixels remain distinct."""
 
 import asyncio
+from dataclasses import replace
 from io import BytesIO
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
-from mobilerun.core.state.android import AndroidStateProvider
-from mobilerun.core.state.formatters import IndexedFormatter
-from mobilerun.utils.images import (
-    image_dimensions,
-    resize_image_to_max_side_with_grid,
-)
+from mobilerun.core.screen import ScreenOptions, ScreenProvider
+from mobilerun.utils.images import image_dimensions
 from PIL import Image
 
+from mobilerun_agents.agent.action_selector.llm.image import ModelImage
+from mobilerun_agents.agent.action_selector.llm.models import Capabilities
+from mobilerun_agents.agent.action_selector.llm.resize import ModelResizePolicy
 from mobilerun_agents.agent.tools.helpers import check_point
-
-NATIVE_W, NATIVE_H = 1080, 2400
-
-
-def _combined_data(width=NATIVE_W, height=NATIVE_H):
-    return {
-        "a11y_tree": {
-            "boundsInScreen": {"left": 0, "top": 0, "right": width, "bottom": height},
-            "className": "android.widget.FrameLayout",
-            "text": "root",
-            "children": [
-                {
-                    "boundsInScreen": {
-                        "left": 221,
-                        "top": 409,
-                        "right": 600,
-                        "bottom": 460,
-                    },
-                    "className": "android.widget.TextView",
-                    "text": "Services & preferences",
-                    "children": [],
-                }
-            ],
-        },
-        "device_context": {"screen_bounds": {"width": width, "height": height}},
-        "phone_state": {
-            "currentApp": "Settings",
-            "packageName": "com.android.settings",
-        },
-    }
+from mobilerun_agents.agent.workflows.core.snapshot import StepScreen
+from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, fake_device
 
 
-def _provider(width=NATIVE_W, height=NATIVE_H, **kwargs):
-    driver = SimpleNamespace(
-        _state_recovery=None,
-        _get_ui_tree=AsyncMock(return_value=_combined_data(width, height)),
-    )
-    return AndroidStateProvider(
-        driver,
-        tree_filter=SimpleNamespace(filter=lambda tree, ctx: tree),
-        tree_formatter=IndexedFormatter(),
-        **kwargs,
-    )
+def test_agent_image_size_and_mapping_agree_on_android():
+    async def check():
+        buf = BytesIO()
+        Image.new("RGB", (1000, 2000)).save(buf, format="PNG")
+        driver = FakeDriver(
+            screenshot_bytes=buf.getvalue(),
+            ui_tree={
+                "a11y_tree": [],
+                "device_context": {"screen_bounds": {"width": 1080, "height": 2400}},
+            },
+        )
+        async with fake_device(driver=driver) as device:
+            limits = Capabilities(max_image_side=500)
+            options = ScreenOptions(vision_resize_policy=ModelResizePolicy(limits))
+            screen = StepScreen(ScreenProvider(device, options=options))
+            before = await screen.observe()
+            snapshot, live = await screen.with_image(before)
+            assert live is not None
+            image = ModelImage.from_screen(live, limits)
+            assert image.data is not None
+            assert image_dimensions(image.data) == (250, 500) == snapshot.ui.geometry.model_size
+            assert image.geometry.to_device(125, 250) == (540, 1200)
+            assert live.ui.geometry.from_device(540, 1200) == (125, 250)
+            assert check_point(1079, 2399, snapshot.ui.geometry) == (1079, 2399)
+            with pytest.raises(ValueError, match="1080x2400"):
+                check_point(1080, 2400, snapshot.ui.geometry)
+            with pytest.raises(ValueError, match="outside"):
+                image.geometry.to_device(250, 500)
+
+    asyncio.run(check())
 
 
-def _get_state(provider):
-    return asyncio.run(provider.get_state())
+def test_android_image_without_input_extent_cannot_aim():
+    async def check():
+        async with fake_device(driver=FakeDriver()) as device:
+            native = await device.observe(screenshot=True)
+            device.state_provider = ScriptedStateProvider(
+                replace(native, geometry=replace(native.geometry, input_size=None))
+            )
+            screen = StepScreen(ScreenProvider(device, options=ScreenOptions(normalized=True)))
+            snapshot = await screen.observe(screenshot=True)
+            live = screen.current(snapshot)
+            assert live is not None and live.screenshot is not None
+            assert snapshot.ui.geometry.input_size is None and not snapshot.ui.geometry.normalized
+            with pytest.raises(ValueError, match="unavailable for this step"):
+                check_point(0, 0, snapshot.ui.geometry)
+            with pytest.raises(ValueError, match="dimensions are unavailable"):
+                ModelImage.from_screen(live, Capabilities()).geometry.to_device(0, 0)
 
-
-def test_hybrid_vision_zero_bounds_refuses_click_at():
-    provider = _provider(width=0, height=0, vision_enabled=True)
-    provider._device.tap = AsyncMock()
-    state = _get_state(provider)
-    assert state.coordinate_contract_active is False
-    with pytest.raises(ValueError, match="unavailable for this step"):
-        check_point(10, 20, state, provider)
-    provider._device.tap.assert_not_awaited()
-
-
-def test_provider_scale_matches_what_agents_actually_send():
-    """The invariant that PR #355 lacked: the provider's scale must describe
-    the image the agents really attach."""
-    buf = BytesIO()
-    Image.new("RGB", (NATIVE_W, NATIVE_H)).save(buf, format="PNG")
-    from mobilerun.config.settings import get_settings
-
-    sent = resize_image_to_max_side_with_grid(
-        buf.getvalue(), get_settings().MOBILERUN_MODEL_SCREENSHOT_MAX_SIDE
-    )
-    sent_w, sent_h = image_dimensions(sent)
-
-    state = _get_state(_provider(vision_enabled=True))
-    assert sent_w == round(NATIVE_W / state.coordinate_scale_x)
-    assert sent_h == round(NATIVE_H / state.coordinate_scale_y)
-
-
-def test_check_point_validates_device_space():
-    provider = _provider(vision_enabled=True)
-    state = _get_state(provider)
-
-    # In-space coordinates convert to native pixels
-    assert check_point(540, 1200, state, provider) == (540, 1200)
-
-    # Out-of-space coordinates (native-space habits) are rejected with a
-    # message instead of tapping off-screen
-    try:
-        check_point(1080, 2400, state, provider)
-    except ValueError as e:
-        assert "1080x2400" in str(e)
-    else:
-        raise AssertionError("expected ValueError for out-of-space point")
-
-
-def test_check_point_unchanged_without_contract():
-    provider = _provider()
-    state = _get_state(provider)
-    assert check_point(1000, 2300, state, provider) == (1000, 2300)
+    asyncio.run(check())
