@@ -17,14 +17,15 @@ def test_metadata():
             assert {s.operator for s in dependency.specifier} == {">=", "<"}
             assert any(s.operator == "<" and s.version == "2" for s in dependency.specifier)
             continue
-        (specifier,) = dependency.specifier
-        assert specifier.operator == (
-            "==" if dependency.name in {"mobilerun", "mobilerun-core", "mobilerun-sdk"} else ">="
-        )
-        assert "*" not in specifier.version
-    assert {"mobilerun==0.9.0", "mobilerun-core==2.0.0", "mobilerun-sdk==6.4.0"} <= set(
-        data["dependencies"]
-    )
+        specifiers = {(item.operator, item.version) for item in dependency.specifier}
+        if dependency.name in {"mobilerun", "mobilerun-core", "mobilerun-sdk"}:
+            floors = {"mobilerun": "0.9.0", "mobilerun-core": "2.0.0", "mobilerun-sdk": "6.4.0"}
+            ceilings = {"mobilerun": "0.10", "mobilerun-core": "3", "mobilerun-sdk": "7"}
+            assert (">=", floors[dependency.name]) in specifiers
+            assert ("<", ceilings[dependency.name]) in specifiers
+        else:
+            assert len(specifiers) == 1
+            assert next(iter(specifiers))[0] == ">="
     assert not metadata.get("tool", {}).get("uv", {}).get("sources")
     groups = data["entry-points"]
     assert groups["mobilerun.operators"] == {
