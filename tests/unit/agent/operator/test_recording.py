@@ -3,7 +3,10 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
+from mobilerun.errors.operators import ExtensionBindError
+from mobilerun.models.results import ExecutionResult
 from mobilerun.utils.redaction import Redactor
 from mobilerun_core import ActionHooksAlreadyInstalledError
 from pydantic import BaseModel
@@ -11,7 +14,7 @@ from workflows import Context, Workflow, step
 from workflows.events import StartEvent, StopEvent
 
 from mobilerun_agents.agent.operators.consumers import execute_workflow
-from mobilerun_agents.agent.operators.recording import recording_session
+from mobilerun_agents.agent.operators.recording import RecordingOperator, recording_session
 from mobilerun_agents.agent.workflows.resources import SessionResource
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.user_config import MobileConfig
@@ -21,6 +24,29 @@ from tests.unit.device_fixtures import FakeDriver, fake_device
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shared_redactor", [False, True])
+async def test_recording_operator_rejects_vault_bound_to_another_device(shared_redactor):
+    driver = FakeDriver()
+    async with fake_device(driver=driver) as phone_a, fake_device() as phone_b:
+        vault = DictCredentials({"login": "synthetic-value"}, device=phone_a)
+        executions = []
+
+        class VaultOperator(RecordingOperator):
+            async def _execute(self, device, instruction, **kwargs):
+                executions.append(device)
+                await vault.type_secret("login")
+                return ExecutionResult(success=True, device=device.device_id)
+
+        operator = VaultOperator(extensions=[vault])
+        options = {"redactor": Redactor()} if shared_redactor else {}
+        with pytest.raises(ExtensionBindError, match="bound to a different device"):
+            await operator.do(phone_b, "Enter a saved credential", **options)
+
+        assert executions == []
+        assert [verb for verb, _, _ in driver.calls] == []
 
 
 @pytest.mark.parametrize(

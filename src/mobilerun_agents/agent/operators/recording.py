@@ -34,7 +34,7 @@ class RecordingOperator(Operator):
             return await super().do(
                 device, instruction, output=output, max_steps=max_steps, timeout=timeout
             )
-        self.check(device)
+        self.preflight(device)
         return await self._execute(
             device,
             instruction,
