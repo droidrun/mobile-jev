@@ -12,6 +12,9 @@ from mobilerun_agents.cli.agent.configuration import load_config
 from mobilerun_agents.config.user_config import LLMProfile
 from mobilerun_agents.macro_agent import MacroAgentOperator
 
+# Mobilerun's loader checks this plugin API version.
+PLUGIN_API_VERSION = 1
+
 
 @click.command()
 @click.option("--provider", help="LLM provider for recovery.")

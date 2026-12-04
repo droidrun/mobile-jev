@@ -12,7 +12,7 @@ from mobilerun.cli.base.billing import BillingConsentError
 from mobilerun.core.extensions import Extension, function
 from mobilerun.core.runs import observation_fingerprint
 from mobilerun.models.results import ExecutionResult
-from mobilerun_core import AsyncDevice, HitlDenied
+from mobilerun_core import AsyncAdbAndroidDevice, HitlDenied
 
 from mobilerun_agents import AgentOperator
 from mobilerun_agents.agent.action_selector import ActionSelector, loader
@@ -107,11 +107,18 @@ def test_mismatch_repair_only_approves_offered_indexed_taps_during_handoff(
     )
 
     class TreeDriver(FakeDriver):
+        # Model an already connected ADB driver; no connection is opened.
+        _connected = True
+
         async def tap(self, x, y):
             await super().tap(x, y)
             self.ui_tree["phone_state"]["packageName"] = "example.ready"
 
+        async def pull_file(self, path):
+            pytest.fail("The repair must not access files on the fake device")
+
     driver = TreeDriver(device_id="replay")
+    driver.supported.add("pull_file")
     other_driver = TreeDriver(device_id="other")
     events = []
 
@@ -121,7 +128,9 @@ def test_mismatch_repair_only_approves_offered_indexed_taps_during_handoff(
 
     @asynccontextmanager
     async def open_fake(*, base_url, hitl_gate):
-        async with fake_device(driver=driver, hitl_gate=hitl_gate) as selected:
+        async with AsyncAdbAndroidDevice.from_driver(
+            driver, platform_hint="android", hitl_gate=hitl_gate
+        ) as selected:
             async with fake_device(driver=other_driver, hitl_gate=hitl_gate) as other:
                 with pytest.raises(HitlDenied, match="tap_element"):
                     await indexed_tap(selected)
@@ -153,8 +162,6 @@ def test_mismatch_repair_only_approves_offered_indexed_taps_during_handoff(
                     await indexed_tap(selected)
                 events.append("after")
 
-    # Expose only the offline file route preflight; keep real request construction and HITL.
-    monkeypatch.setattr(AsyncDevice, "_has_file_route", lambda self: True)
     monkeypatch.setattr(base_replay_module, "open_client", open_fake)
 
     async def ready_fingerprint():

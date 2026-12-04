@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from mobilerun_agents import ExternalOperator
 from tests.unit.device_fixtures import fake_device
 
+PLUGIN_API_VERSION = 1
+
 
 class Count(BaseModel):
     items: int

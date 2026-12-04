@@ -19,6 +19,9 @@ from .agent.workflows.core.state import AgentState, Outcome, PlanningState
 from .agent.workflows.planning import PlanningWorkflow
 from .config.user_config import MobileConfig
 
+# Mobilerun's loader checks this plugin API version.
+PLUGIN_API_VERSION = 1
+
 if TYPE_CHECKING:
     from .macro_agent.operator import MacroAgentOperator
 

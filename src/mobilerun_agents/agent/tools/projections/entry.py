@@ -5,13 +5,11 @@ import json
 from collections.abc import Collection, Iterator
 from copy import copy
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from mobilerun.core.credentials import CredentialProvider
 from mobilerun.core.extensions import Extension
 from mobilerun.core.extensions import Tool as FrameworkTool
-from mobilerun.core.mailbox import Mailbox
-from mobilerun.core.phone_number import PhoneNumber
 from mobilerun_core import AsyncDevice
 from pydantic import BaseModel
 
@@ -53,10 +51,14 @@ _NATIVE_DESCRIPTIONS = {
     "stop_app": "Stop a running app without clearing its data.",
     "open_deep_link": "Open an HTTP or HTTPS URL on the phone.",
 }
-_VerificationRole = Literal["mailbox", "phone_number"]
-VERIFICATION_READS = frozenset(
-    {"wait_for_code", "messages", "emails", "read", "read_message", "list_messages", "inbox"}
-)
+
+
+VerificationRole = Literal["mailbox", "phone_number"]
+
+
+class VerificationRead(NamedTuple):
+    role: VerificationRole
+    method: str
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ class ToolEntry:
     arguments: type[BaseModel] | None = None
     local: Tool | None = None
     extension: FrameworkTool | None = None
-    verification_role: _VerificationRole | None = None
+    verification_read: VerificationRead | None = None
     credential: bool = False
 
     def validate(self, arguments: dict[str, Any]) -> BaseModel:
@@ -92,7 +94,7 @@ class ToolEntry:
     @property
     def sensitive(self) -> bool:
         return bool(
-            self.tool.metadata.sensitive_parameters or self.verification_role or self.credential
+            self.tool.metadata.sensitive_parameters or self.verification_read or self.credential
         )
 
     @classmethod
@@ -176,20 +178,11 @@ class ToolEntry:
             local=member,
         )
 
-    @staticmethod
-    def verification_kind(owner: Extension) -> _VerificationRole | None:
-        match owner:
-            case Mailbox():
-                return "mailbox"
-            case PhoneNumber():
-                return "phone_number"
-            case _:
-                return None
-
     @classmethod
-    def from_extension(cls, member: FrameworkTool, owner: Extension) -> ToolEntry:
+    def from_extension(
+        cls, member: FrameworkTool, owner: Extension, verification_read: VerificationRead | None
+    ) -> ToolEntry:
         _, _, method = member.canonical_name.partition(".")
-        role = cls.verification_kind(owner) if method in VERIFICATION_READS else None
         credential = False
         match owner:
             case CredentialProvider() if method == "type_secret":
@@ -207,6 +200,6 @@ class ToolEntry:
                 )
             ),
             extension=member,
-            verification_role=role,
+            verification_read=verification_read,
             credential=credential,
         )

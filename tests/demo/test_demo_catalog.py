@@ -10,9 +10,7 @@ from pathlib import Path
 import pytest
 from llama_index.core.base.llms.types import ImageBlock, ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, MockLLM
-from mobilerun.core.extensions import function
-from mobilerun.core.mailbox import Mailbox
-from mobilerun.core.phone_number import PhoneNumber
+from mobilerun.core.extensions import Extension, function
 from mobilerun_core import AsyncMobilerun
 from pydantic import PrivateAttr
 
@@ -193,7 +191,8 @@ class Replies(MockLLM):
         return chunks()
 
 
-class FakeSMS(PhoneNumber):
+class FakeSMS(Extension):
+    default_name = "sms"
     id = "fake-number"
     phone_number = None
     device_id = None
@@ -230,7 +229,8 @@ class FakeSMS(PhoneNumber):
         pytest.fail("SMS demo must read message history")
 
 
-class FakeMail(Mailbox):
+class FakeMail(Extension):
+    default_name = "email"
     address = "fixture@example.test"
 
     async def __aenter__(self):

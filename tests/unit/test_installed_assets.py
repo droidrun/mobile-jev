@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 ROOT = Path(__file__).resolve().parents[2]
 EMPTY = ROOT / ".build" / "empty-cwd"
@@ -92,6 +93,24 @@ def test_installed_cli_help_from_empty_cwd(args, expected, tmp_path):
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(tmp_path)
+    installed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from importlib.metadata import version; print(version('mobilerun'))",
+        ],
+        cwd=EMPTY,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+        env=env,
+    ).stdout.strip()
+    required = SpecifierSet(">=0.9.0,<0.10")
+    if installed not in required:
+        pytest.skip(
+            f"Installed framework version mismatch: mobilerun {installed}; requires {required}"
+        )
     result = subprocess.run(
         [str(cli), *args], cwd=EMPTY, capture_output=True, text=True, timeout=30, env=env
     )

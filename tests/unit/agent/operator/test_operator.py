@@ -646,12 +646,11 @@ async def test_reused_sensitive_argument_is_not_saved_to_steps_or_macro(config):
 
 @pytest.mark.anyio
 async def test_custom_verification_tool_rejects_nested_read_without_leaking_code(config, caplog):
-    from mobilerun.core.mailbox import Mailbox
-
     attempted = []
     reads = []
 
-    class Mail(Mailbox):
+    class Mail(Extension):
+        default_name = "email"
         address = None
 
         @function
@@ -706,8 +705,6 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
     config, caplog, kind, alias
 ):
     from llama_index.core.llms import ChatMessage, ChatResponse
-    from mobilerun.core.mailbox import Mailbox
-    from mobilerun.core.phone_number import PhoneNumber
     from mobilerun_sdk.types.numbers.message_list_response import Item
 
     from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
@@ -715,7 +712,8 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
     code = "314159"
     secret = code if kind == "mailbox" else f"Year 2026. Your fixture SMS code is {code}."
 
-    class Mail(Mailbox):
+    class Mail(Extension):
+        default_name = "email"
         address = None
 
         @function
@@ -723,7 +721,8 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
             """Read the fixture verification code."""
             return secret
 
-    class Number(PhoneNumber):
+    class Number(Extension):
+        default_name = "sms"
         id = "fake"
         phone_number = device_id = None
 

@@ -77,3 +77,4 @@ The framework writes `run.json`, `steps.jsonl`, and, for full recording, `screen
 Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. The agent uses standard logging; Mobilerun's `secret_scope` masks sensitive values in log records during sensitive calls. Persisted agent evidence is sanitized; run data and macros remain private device data.
 
 See [demo instructions](tests/demo/README.md), [contributing](CONTRIBUTING.md), and [MIT license](LICENSE).
+Plugin entry-point modules declare `PLUGIN_API_VERSION = 1` for Mobilerun's loader.

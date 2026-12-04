@@ -545,13 +545,14 @@ def test_sensitive_action_does_not_expose_its_value(tmp_path, monkeypatch, recor
 
 
 def test_verification_code_is_not_in_acted_or_workflow_state(tmp_path, monkeypatch, caplog):
-    from mobilerun.core.mailbox import Mailbox
+    from mobilerun.core.extensions import Extension
 
     from mobilerun_agents.agent.events import Acted
 
     code = "314159"
 
-    class Mail(Mailbox):
+    class Mail(Extension):
+        default_name = "email"
         address = None
 
         @function

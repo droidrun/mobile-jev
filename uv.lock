@@ -1519,6 +1519,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
     { name = "typesafe-sdk" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]
@@ -1570,6 +1571,7 @@ requires-dist = [
     { name = "rich", specifier = ">=14.1.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.13.0" },
     { name = "typesafe-sdk", specifier = ">=0.7.5,<0.8.0" },
+    { name = "typing-extensions", specifier = ">=4.12" },
 ]
 provides-extras = ["langfuse", "dev"]
 

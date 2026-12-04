@@ -4,6 +4,9 @@ import click
 from mobilerun.cli.base.menu import MenuGroup
 from mobilerun.cli.base.prompts import SelectChoice
 
+# Mobilerun's loader checks this plugin API version.
+PLUGIN_API_VERSION = 1
+
 _COMMANDS = {
     "configure": "Create, inspect and choose named setups.",
     "profiles": "Manage named model profiles.",

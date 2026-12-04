@@ -15,7 +15,6 @@ from mobilerun.core.extensions import (
     function,
     tool_dispatch_guard,
 )
-from mobilerun.core.mailbox import Mailbox
 from mobilerun.core.runs import ActionRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.macro import MacroPlayer, build_macro, load_macro
@@ -56,8 +55,12 @@ class Bench(Extension):
         return text
 
 
-class Inbox(Mailbox):
-    address = None
+class Inbox(Extension):
+    default_name = "email"
+
+    @property
+    def address(self) -> str | None:
+        raise AssertionError("Tool discovery must not resolve the mailbox address")
 
     @function
     async def wait_for_code(
@@ -481,20 +484,104 @@ async def test_opaque_and_sensitive_atomics_are_audited_but_not_published(tmp_pa
 
 
 @pytest.mark.anyio
-async def test_verification_code_is_delivered_only_once_and_masks_generic_results(tmp_path):
+@pytest.mark.parametrize("declaration", ["default", "renamed", "shadowed"])
+async def test_verification_code_is_delivered_only_once_and_masks_generic_results(
+    tmp_path, monkeypatch, declaration
+):
+    class RenamedInbox(Inbox):
+        @function(name="fetch_pin")
+        async def wait_for_code(self) -> str:
+            """Return a synthetic code."""
+            return "482913"
+
     async with fake_device() as phone, ActionRecording(phone, runs_dir=tmp_path) as rec:
-        inbox = Inbox(name="recovery")
+        renamed = declaration != "default"
+        inbox = (RenamedInbox if renamed else Inbox)(name="recovery")
+        if declaration == "shadowed":
+            monkeypatch.setattr(inbox, "wait_for_code", None)
         tools = registry(phone, inbox, Bench(), recorder=rec)
         turn = Turn(device=phone, registry=tools)
-        read = await execute_tool(turn, "recovery__wait_for_code")
+        name = "recovery__fetch_pin" if renamed else "recovery__wait_for_code"
+        read = await execute_tool(turn, name)
+        assert read.success and "482913" not in read.summary
         [feedback] = tools.take_verification_feedback()
-        assert "482913" in feedback and "482913" not in read.summary
+        assert "482913" in feedback
         assert tools.take_verification_feedback() == []
         echo = await execute_tool(turn, "bench__ping", text="482 913")
         assert "482" not in echo.summary
         done = await execute_tool(turn, "complete", success=True, message="482913")
         assert done == Completion(True, "***", None)
     assert "482913" not in (rec.run_dir / "steps.jsonl").read_text()
+
+
+def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch):
+    class Number(Extension):
+        id = "fixture-number"
+        phone_number = device_id = None
+
+        async def messages(self) -> list[str]:
+            return []
+
+        async def wait_for_code(self) -> str:
+            return "482913"
+
+        @function(name="deliver")
+        async def send(self) -> None:
+            pytest.fail("Sending must not reach the service")
+
+    number = Number(name="sms")
+    monkeypatch.setattr(number, "send", None)
+    assert "sms__deliver" not in registry(fake_device(), number).by_name
+
+
+@pytest.mark.anyio
+async def test_mailbox_public_send_name_stays_blocked():
+    class Outbox(Inbox):
+        @function(name="send")
+        async def deliver(self) -> None:
+            pytest.fail("Sending must not reach the service")
+
+        @function
+        async def forward(self) -> None:
+            await self.deliver()
+
+    async with fake_device() as phone:
+        tools = registry(phone, Outbox())
+        assert "email__send" not in tools.by_name
+        assert not (
+            await execute_tool(Turn(device=phone, registry=tools), "email__forward")
+        ).success
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "descriptor", [None, staticmethod, classmethod], ids=["plain", "static", "class"]
+)
+async def test_mailbox_public_messages_name_redacts_result(descriptor):
+    class History(Inbox):
+        @function(name="messages")
+        async def fetch(self) -> list[str]:
+            return ["Verification code: 482913"]
+
+        @function
+        async def forward(self) -> list[str]:
+            return await self.fetch()
+
+    if descriptor is not None:
+
+        async def wait_for_code(*args) -> str:
+            return "482913"
+
+        History.wait_for_code = descriptor(wait_for_code)
+
+    async with fake_device() as phone:
+        tools = registry(phone, History())
+        turn = Turn(device=phone, registry=tools)
+        assert tools.is_sensitive_choice("email__messages")
+        assert not (await execute_tool(turn, "email__forward")).success
+        result = await execute_tool(turn, "email__messages")
+        assert result.success and "482913" not in result.summary
+        assert tools.take_verification_feedback() == ["Verification codes: 482913"]
 
 
 def test_redacted_selection_masks_registered_code_in_tool_id_without_changing_original():
@@ -541,9 +628,15 @@ async def test_bad_args_never_write_a_row_and_nested_dispatch_is_guarded(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_nested_verification_reads_and_sends_are_not_available():
+@pytest.mark.parametrize("send_name", ["send", "deliver"])
+async def test_nested_verification_reads_and_sends_are_not_available(send_name):
     class Recovery(Inbox):
-        @function
+        @function(name="fetch_pin")
+        async def wait_for_code(self) -> str:
+            """Simulate a verification read."""
+            pytest.fail("Nested verification must not reach the service")
+
+        @function(name=send_name)
         async def send(self) -> None:
             """Simulate a billable dispatch."""
             pytest.fail("Sending must not reach the service")
@@ -561,7 +654,7 @@ async def test_nested_verification_reads_and_sends_are_not_available():
     async with fake_device() as phone:
         tools = registry(phone, Recovery(name="recovery"))
         turn = Turn(device=phone, registry=tools)
-        assert "recovery__send" not in tools.by_name
+        assert f"recovery__{send_name}" not in tools.by_name
         assert not (await execute_tool(turn, "recovery__attempt")).success
         assert not (await execute_tool(turn, "recovery__outbound")).success
         assert tools.take_verification_feedback() == []

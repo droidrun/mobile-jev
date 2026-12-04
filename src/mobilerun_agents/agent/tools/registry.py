@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, replace
+from inspect import getattr_static, isfunction
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,17 +17,18 @@ from mobilerun.core.extensions import (
     ToolArgumentsError,
     ToolCallInfo,
     compile_tools,
+    get_function_declaration,
     tool_dispatch_guard,
 )
-from mobilerun.core.mailbox import Mailbox
-from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
+from mobilerun.interfaces import Mailbox, PhoneNumber
 from mobilerun.models.context import JSONValue
 from mobilerun.utils.codes import verification_read_codes
 from mobilerun.utils.credentials.masking import CredentialMasks
 from mobilerun.utils.redaction import Redactor, mask_step_args, secret_scope
 from mobilerun_core import AsyncDevice, StaleElement
 from pydantic import BaseModel, ValidationError
+from typing_extensions import get_protocol_members
 
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.utils.targets.action import ActionTarget
@@ -40,9 +42,18 @@ from .helpers.coordinates import CoordinateError, check_point, coordinate_pairs
 from .helpers.elements import tap_eligible
 from .helpers.errors import tool_error_summary
 from .models.results import ActionResult, Completion
-from .projections.entry import VERIFICATION_READS, ToolEntry
+from .projections.entry import ToolEntry, VerificationRead, VerificationRole
 from .utils.naming.alias import model_name
 from .utils.privacy.values import sensitive_values
+
+_VERIFICATION_PROTOCOLS: tuple[tuple[VerificationRole, type], ...] = (
+    ("mailbox", Mailbox),
+    ("phone_number", PhoneNumber),
+)
+_VERIFICATION_READS = frozenset(
+    {"wait_for_code", "messages", "emails", "read", "read_message", "list_messages", "inbox"}
+)
+_MISSING = object()
 
 
 @dataclass
@@ -94,22 +105,58 @@ class ToolRegistry:
         owners = {extension.name: extension for extension in extensions}
         if len(owners) != len(extensions):
             raise ValueError("Duplicate registry extension namespace")
+        reads: dict[str, VerificationRead] = {}
+        outbound_names: set[str] = set()
         for owner in owners.values():
             if isinstance(owner, CredentialProvider):
                 target = owner.device
                 if target is not None and target is not device:
                     raise ValueError("Credential provider is bound to a different device")
-        outbound_names = frozenset(
-            f"{owner.name}.send"
-            for owner in owners.values()
-            if isinstance(owner, (Mailbox, PhoneNumber))
-        )
+            owner_type = type(owner)
+            for role, protocol in _VERIFICATION_PROTOCOLS:
+                # The compiler binds class methods even when the instance shadows them.
+                if not all(
+                    (
+                        isfunction(method := getattr_static(owner_type, name, None))
+                        or (
+                            isinstance(method, (staticmethod, classmethod))
+                            and callable(method.__func__)
+                        )
+                        if isfunction(getattr_static(protocol, name, None))
+                        else getattr_static(owner, name, _MISSING) is not _MISSING
+                    )
+                    for name in get_protocol_members(protocol)
+                ):
+                    continue
+                # Protect canonical public names and declarations of protected Python methods.
+                outbound_names.add(f"{owner.name}.send")
+                reads.update(
+                    (f"{owner.name}.{method}", VerificationRead(role, method))
+                    for method in _VERIFICATION_READS
+                )
+                for method in _VERIFICATION_READS | {"send"}:
+                    operation = getattr_static(owner_type, method, None)
+                    if not isfunction(operation):
+                        continue
+                    declaration = get_function_declaration(operation)
+                    if declaration is None:
+                        continue
+                    canonical = f"{owner.name}.{declaration.name}"
+                    if method == "send":
+                        outbound_names.add(canonical)
+                    else:
+                        reads[canonical] = VerificationRead(role, method)
+                break
         entries = list(ToolEntry.native(device, screen, native_names))
         for member in compile_tools(extensions):
-            namespace = member.canonical_name.partition(".")[0]
-            if member.canonical_name in outbound_names:
+            canonical = member.canonical_name
+            if canonical in outbound_names:
                 continue  # Outbound messages require explicit host billing policy.
-            entries.append(ToolEntry.from_extension(member, owners[namespace]))
+            entries.append(
+                ToolEntry.from_extension(
+                    member, owners[canonical.partition(".")[0]], reads.get(canonical)
+                )
+            )
         entries.extend(ToolEntry.from_local(member, output_model) for member in tools)
         if not any(member.function.__name__ == "complete" for member in tools):
             entries.append(ToolEntry.from_local(complete, output_model))
@@ -121,13 +168,8 @@ class ToolRegistry:
             recorder,
             redactor if redactor is not None else Redactor(),
             tuple(entries),
-            frozenset(
-                f"{owner.name}.{method}"
-                for owner in owners.values()
-                if ToolEntry.verification_kind(owner) is not None
-                for method in VERIFICATION_READS
-            ),
-            outbound_names,
+            frozenset(reads),
+            frozenset(outbound_names),
         )
 
     def __post_init__(self) -> None:
@@ -305,7 +347,7 @@ class ToolRegistry:
             if name in self._outbound_names:
                 raise ValueError("Sending messages requires host authorization")
             if name in self._verification_names and (
-                entry.verification_role is None or name != entry.tool.metadata.canonical_name
+                entry.verification_read is None or name != entry.tool.metadata.canonical_name
             ):
                 raise ValueError("Verification reads must be selected directly")
 
@@ -329,7 +371,6 @@ class ToolRegistry:
     async def _invoke_extension(self, entry: ToolEntry, call: ToolSelection) -> ActionResult:
         member = entry.extension
         assert member is not None
-        method = member.canonical_name.rpartition(".")[2]
 
         try:
             async with AsyncExitStack() as stack:
@@ -352,12 +393,8 @@ class ToolRegistry:
                     )
                 result = await member.invoke(call.tool_kwargs)
                 codes = (
-                    tuple(
-                        dict.fromkeys(
-                            verification_read_codes(entry.verification_role, method, result)
-                        )
-                    )
-                    if entry.verification_role is not None
+                    tuple(dict.fromkeys(verification_read_codes(*entry.verification_read, result)))
+                    if entry.verification_read is not None
                     else ()
                 )
                 self.redactor.remember_codes(*codes)
@@ -365,7 +402,7 @@ class ToolRegistry:
                     receipt.set_result(False if result is False else None)
             if codes:
                 self._privacy.feedback.append("Verification codes: " + ", ".join(codes))
-            if entry.verification_role is not None:
+            if entry.verification_read is not None:
                 return ActionResult(
                     result is not False,
                     (
