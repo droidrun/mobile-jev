@@ -1,10 +1,18 @@
-# Working on Jev Mobile Agent
+# Agent contributor rules
 
-- Keep this repository standalone. Do not add imports or paths to the original Droidrun monorepo.
-- Device IDs and credentials come from environment variables. Never commit `.env` files, raw device traces, screenshots with personal data, or API keys.
-- Jev selects operations and targets; code owns candidate discovery, validation, coordinate resolution, and execution. Do not insert task-specific tap scripts into the agent policy.
-- Read current TypeSafe API/primitive docs before changing inference contracts: https://docs.typesafe.ai/llms.txt.
-- Read current Mobilerun endpoint contracts before changing device operations: https://docs.mobilerun.ai/llms.txt.
-- Keep navigation actions sequential. Retry only stale decisions rejected before input; never replay an uncertain mutation automatically.
-- Report model-declared completion separately from independently verified outcomes. Record unsuccessful benchmark attempts as well as successful ones.
-- Run `pnpm check` before publishing changes. CI must remain offline; live benchmarks need explicit device configuration.
+- Implement the add-on in `src/mobilerun_agents/`. `mobilerun-core` owns devices; the framework owns extensions, macro replay and CLI dispatch. Keep those checkouts read-only when working here.
+- Imports go down: CLI/public exports → `macro_agent` → `agent/operators` → workflow steps → services (selectors, planner, tools, memory and consumers) → `agent/events.py` → `workflows/core` → `auth` → `config`/`errors`. Within `agent/tools`, order is `registry` → `atomic` → `helpers`; selectors may use helpers. The agent must not import macro replay.
+- Accept a caller-owned `mobilerun_core.AsyncDevice` per `Operator.do()` or `Operator.expect()` call. Pass standalone framework extensions via `extensions=` and expose their tools with `@function`; add-on `@tool` declarations are separate.
+- Register concrete framework `Operator` subclasses constructible with `extensions=` alone under `mobilerun.operators`. Do not register instances or macro handoff functions there. `ExternalOperator` delegates to the loaded class instance.
+- Use specific types and public core and framework APIs. Do not add legacy aliases or shims. Keep prompts in `assets/prompts/` and tunables in typed config.
+- Keep each folder to one kind of file. Put shared helpers under the nearest `utils/<topic>/`, not beside implementations. Keep one behavior class per file; related value types may share a file. Files with classes do not also define module-level functions, except private helpers used only by a base class. Use classmethods for alternate constructors. Inline pass-through wrappers and trivial one-caller helpers. Keep one canonical interface per concept.
+- Give Mobilerun-owned packages a compatible range: a lower bound at the tested version and an upper bound below the next major (or next minor for 0.x). Exact versions live in `uv.lock` and CI. Give third-party dependencies a lower bound only, without an exact pin or upper bound. The sole exception is `anthropic<2` until LlamaIndex supports SDK 2.x.
+- Test installed wheels on Python 3.11–3.13. CI installs the add-on wheel with paired framework and core versions; use built wheels for unpublished versions too. Do not use editable installs or inject source via `PYTHONPATH` for wheel verification.
+- Never print credentials. Unit tests use fakes, not real models, cloud services or devices. Get consent before live tests, clean up resources and report costs. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- `ctx.store` holds data-only `AgentState` or `PlanningState`. Run resources keep the live device, screen, and tool registry outside that state. Selectors take `select(ctx, device, memory, registry)` without binding. Planning children reuse the run session and get fresh executor memory. Text owners render their own prompts.
+- Memory = blocks rendered from the run state via `read_memory(memory, ctx)`; no chat history; per-step content stays outside memory.
+- Extend memory with `StateBlock` factories in `mobilerun.memory_blocks` or an operator's `memory_blocks` mapping.
+- Planner turns and executor actions each cost one step from the shared planning budget. If the planner takes the last step, it must call `complete` and explain any blocker.
+- Share one `Redactor` per run across tools, observation, recording, and diagnostics. Known verification codes are for the next selector only. Do not store secret values or live model images in workflow state, last-step memory, or traces. Full screen recording is a separate explicit choice; its PNGs are unredacted.
+- Record with framework `ActionRecording`, or `ScreenRecording` for full evidence. Borrow only an explicitly supplied, already-entered recorder on the same handle; never finish or detach it. Honor enclosing recording vetoes and operator, CLI, config, and environment opt-outs.
+- The framework writes `run.json`, `steps.jsonl`, and any full screen evidence. The add-on writes `agent.json` with reasoning linked to step IDs. Publish schema-2 macros as `macros/<name>/vN.jsonl` from recorded steps. Do not read vault values into workflow state.
