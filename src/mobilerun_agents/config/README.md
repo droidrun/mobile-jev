@@ -60,7 +60,7 @@ memory:
   token_limit: 50000
   chat_history_ratio: 0.7
   executor:
-    blocks: [setup, goal, last_step, history, app_cards]
+    blocks: [setup, goal, last_step, progress, history, app_cards]
     options:
       history: {steps: 5}
   planner:
@@ -77,8 +77,11 @@ If the adapter only has a generic fallback window, the configured budget is
 used instead. The memory budget does not
 include the current screen or system instructions and is not a request-size cap.
 
-The example opts into `history`, which is not an executor default. The `steps`
-and `subgoals` values shown are the block defaults. Move `memory.executor.history` and
+The default executor blocks are `setup`, `goal`, `last_step`, `progress`, and
+`app_cards`. `progress` adds guard warnings without adding old steps. The example
+opts into `history` for those older steps. If a custom list includes `history`
+but omits `progress`, `history` still shows the warnings. The `steps` and
+`subgoals` values shown are the block defaults. Move `memory.executor.history` and
 `memory.planner.history` to the corresponding paths above. Remove the old
 `memory.executor.last_step_screenshot` key: memory no longer includes prior
 screenshots. If your config already uses `memory.executor.options.last_step.screenshot`,

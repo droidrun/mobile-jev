@@ -20,6 +20,7 @@ LAYERS = {
             "agent.planner",
             "agent.tools",
             "agent.memory",
+            "agent.progress",
             "agent.analytics",
             "agent.logs",
         ),

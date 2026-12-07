@@ -14,6 +14,7 @@
 - `action_selector/`, `tools/` — choose an action and dispatch it through the run registry.
 - `planner/` — the `Planner` contract and `LlamaIndexPlanner` implementation.
 - `memory/` — live prompt context.
+- `progress/` — executor stop policy and messages.
 - `analytics/`, `logs/`, `auth/` — telemetry, console output and API keys.
 
 **Examples:**

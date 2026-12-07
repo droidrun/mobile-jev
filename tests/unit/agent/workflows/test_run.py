@@ -82,7 +82,7 @@ class Selector:
         choice = next(self.choices)
         if isinstance(choice, Exception):
             raise choice
-        return Selection(calls=[choice])
+        return Selection(calls=choice if isinstance(choice, list) else [choice])
 
 
 async def run(
@@ -1126,9 +1126,46 @@ def test_image_is_not_persisted_during_dispatch_and_terminal_guard_does_not_save
     )
     assert files_during_write == [[]]
     assert result.status.reason == "max_steps"
-    assert result.status.message is None
+    assert result.status.message == "Stopped: reached the step limit (1)."
     assert state.actions[0].screen_changed is None
     assert '"screenshot":' not in state.model_dump_json()
     assert phone.captures == 2
     assert not list(tmp_path.rglob("*.png"))
     assert [event.step for event in events if isinstance(event, Observed)] == [1]
+
+
+def test_unchanged_screen_warning_reaches_selector_before_terminal_message(tmp_path, monkeypatch):
+    result, _, _, _, selector = asyncio.run(
+        run(
+            tmp_path,
+            monkeypatch,
+            [call("write", text=str(step)) for step in range(5)],
+            [],
+            has_tree=True,
+        )
+    )
+    (message,) = selector.history[3]
+    assert "The screen was unchanged after 3 consecutive steps" in message.content
+    assert result.status.reason == "stuck"
+    assert result.status.message == "Stopped: screen unchanged for 5 steps."
+
+
+def test_parallel_taps_can_reach_stop_before_next_selector_turn(tmp_path, monkeypatch):
+    from mobilerun_agents.config.user_config import AgentConfig
+
+    result, state, _, _, selector = asyncio.run(
+        run(
+            tmp_path,
+            monkeypatch,
+            [[call("tap", x=1, y=2) for _ in range(5)]],
+            [],
+            has_tree=True,
+            config=AgentConfig(parallel_tools=True),
+        )
+    )
+
+    assert len(selector.history) == 1
+    assert [record.step for record in state.actions] == [1] * 5
+    assert all(record.ok for record in state.actions)
+    assert result.status.reason == "stuck"
+    assert result.status.message == "Stopped: repeated the same action 5 times."

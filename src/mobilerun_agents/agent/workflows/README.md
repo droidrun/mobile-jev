@@ -8,7 +8,6 @@
 
 - `__init__.py` — package entry.
 - `agent.py` — observe, select, act and finish.
-- `guards.py` — derive stop reasons from state without device or model access.
 - `planning.py` — observe, plan the next subgoal or finish, and execute a child `AgentWorkflow`. The event stream reports planner observations and each subgoal as it starts and finishes.
 - `resources.py` — nonserializable run resources.
 - `core/` — shared state and result models.
@@ -34,6 +33,8 @@ Model and verification images stay in run-local memory, outside workflow state a
 
 **Depends on / used by:** Workflows use services and core state. `AgentOperator` consumes the ordered event stream for reasoning evidence, logs and analytics.
 
-The workflow stops on the step limit, on five consecutive calls with the same tool, target and other arguments (`stuck_fail_after`), or on five consecutive unchanged steps. Repeated targets count even when the screen changes. Unknown comparisons break the unchanged streak. The cycle guard counts returns to the same screen, not consecutive observations of it; discovering a new screen resets its streak. The optional `history` block warns at three matching calls (`repeat_warn_after`) without changing which tools can be selected.
+The [progress guard](../progress/README.md) stops the workflow on the step limit, on five consecutive calls with the same tool, target and other arguments (`stuck_fail_after`), or on five consecutive unchanged steps. Repeated targets count even when the screen changes. Unknown comparisons break the unchanged streak. The cycle guard counts visits to the same screen, not consecutive observations of it; discovering a new screen resets its streak.
+
+The default `progress` block warns at three matching calls (`repeat_warn_after`) without changing which tools can be selected. Warnings appear between selection turns, not inside a parallel tool batch. Five identical taps in one batch can stop the run before the selector sees a warning.
 
 The planning workflow reads each child's final state and result directly, then refreshes the live screen and device context. After a step limit, stuck guard, or cycle, the next planner request gets the reason, recent thoughts and action results, screen visits, and observed blockers.

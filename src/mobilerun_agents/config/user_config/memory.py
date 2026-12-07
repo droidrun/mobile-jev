@@ -8,7 +8,7 @@ from .section import Section
 DEFAULT_TOKEN_LIMIT = 50_000
 
 _MEMORY_BLOCKS = {
-    "executor": ("setup", "goal", "last_step", "app_cards"),
+    "executor": ("setup", "goal", "last_step", "progress", "app_cards"),
     "planner": ("setup", "goal", "last_subgoal", "subgoal_history"),
 }
 

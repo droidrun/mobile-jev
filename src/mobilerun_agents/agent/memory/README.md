@@ -86,7 +86,7 @@ the defaults for that role:
 ```yaml
 memory:
   executor:
-    blocks: [setup, goal, price_watch, last_step, app_cards]
+    blocks: [setup, goal, price_watch, last_step, progress, app_cards]
     options:
       price_watch: {currency: EUR}
 ```
@@ -123,7 +123,7 @@ workflow `Context` to read or edit live state.
 ## Executor
 
 `memory.executor.blocks` selects blocks in order. By default it lists `setup`,
-`goal`, `last_step`, and `app_cards`. App cards are available on
+`goal`, `last_step`, `progress`, and `app_cards`. App cards are available on
 Android and iOS for apps with a bundled card. To disable them, omit `app_cards`
 from `memory.executor.blocks`. Delete the removed top-level `memory.blocks` key.
 `last_step` includes every call from the previous step and its screen transition.
@@ -132,12 +132,16 @@ which are not in the stored chat reply. Raw verification codes are available onl
 to the next selector, not in this block or chat history.
 The block contains no prior screenshot. Omit
 `memory.executor.options.last_step.screenshot` or set it to `false`; use model
-profile `vision: on` for the current screen in the selector prompt. The opt-in `history`
-block can be useful for the decision selector or to retain repeat and cycle warnings. It shows the
-previous `memory.executor.options.history.steps` steps (default `5`), excluding `last_step`,
-plus any repeat and cycle warnings. Each older action includes its arguments
-and a short result. Under token pressure app cards (priority 1) are dropped
-before executor history (priority 2); history loses its oldest lines first.
+profile `vision: on` for the current screen in the selector prompt.
+
+`progress` shows the last action on the current screen, if known, and warns about
+repeated actions, unchanged screens, and screen revisits. It reads live state
+without adding an older action window. The opt-in `history` block shows the
+previous `memory.executor.options.history.steps` steps (default `5`), excluding
+`last_step`. It includes the same hints only when `progress` is omitted.
+Each older action includes its arguments and a short result. App cards
+(priority 1) are dropped before executor history (priority 2); history loses
+its oldest lines first. `progress` is not truncated (priority 0).
 
 ## Notes
 

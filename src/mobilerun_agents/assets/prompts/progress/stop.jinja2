@@ -1,0 +1,9 @@
+{% if condition == 'max_steps' %}
+Stopped: reached the step limit ({{ count }}).
+{% elif condition == 'unchanged' %}
+Stopped: screen unchanged for {{ count }} {{ 'step' if count == 1 else 'steps' }}.
+{% elif condition == 'repeated' %}
+Stopped: repeated the same action {{ count }} {{ 'time' if count == 1 else 'times' }}.
+{% elif condition == 'cycle' %}
+Stopped: visited the same screen {{ count }} {{ 'time' if count == 1 else 'times' }}.
+{% endif %}

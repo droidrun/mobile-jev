@@ -14,6 +14,7 @@ from mobilerun_agents.agent.action_selector.base import ActionSelector, Selectio
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Repaired, Selected
 from mobilerun_agents.agent.memory.utils.storage.privacy import scrub_chat_history
+from mobilerun_agents.agent.progress.guard import check
 from mobilerun_agents.agent.tools.atomic.scope import action_scope
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
 from mobilerun_agents.agent.tools.models.results import ActionResult, Completion
@@ -22,7 +23,6 @@ from mobilerun_agents.config.user_config import AgentConfig
 
 from .core.privacy import mask_value
 from .core.state import ActionRecord, AgentState, Outcome, TerminalStatus
-from .guards import check
 from .resources import MemoryResource, SessionResource, screen_location
 from .utils.verification.feedback import VerificationPrompt
 
@@ -105,9 +105,7 @@ class AgentWorkflow(Workflow):
             state.retry_with_delegate = False
             stopped = check(state, self.config)
         if stopped is not None:
-            return Done(
-                outcome=Outcome(status=TerminalStatus(success=False, reason=stopped.reason))
-            )
+            return Done(outcome=Outcome(status=stopped))
         package, activity = screen_location(snapshot)
         ctx.write_event_to_stream(
             Observed(

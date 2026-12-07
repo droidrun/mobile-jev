@@ -1,11 +1,11 @@
 import pytest
 from mobilerun_core import Action
 
+from mobilerun_agents.agent.progress.guard import check
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState
 from mobilerun_agents.agent.workflows.core.utils.targets.elements import element_at, element_label
 from mobilerun_agents.agent.workflows.core.utils.targets.labels import target
-from mobilerun_agents.agent.workflows.guards import Stop, check
 from mobilerun_agents.config.user_config import AgentConfig
 from tests.unit.screen_fixtures import projected_element, screen_view
 
@@ -76,8 +76,9 @@ def test_stuck_uses_hits_or_grid_instead_of_labels_or_exact_pixels(mode):
             x = 11 + i if mode != "distinct_points" else 20 + 50 * (i % 2)
             action = record(ui, i, "tap", x=x, y=20)
         actions.append(action)
-    assert check(AgentState(actions=actions), AgentConfig()) == (
-        Stop("stuck") if mode in {"jitter", "empty_tree"} else None
+    stopped = check(AgentState(actions=actions), AgentConfig())
+    assert (stopped.reason if stopped else None) == (
+        "stuck" if mode in {"jitter", "empty_tree"} else None
     )
 
 
@@ -126,7 +127,8 @@ def test_ios_projected_siblings_without_draw_order_use_grid_but_children_take_pr
     assert element_at(ui, (30, 30)) is None
     assert target(record(ui, 1, "tap", x=30, y=30)) == "(30, 30)"
     calls = [record(ui, step, "tap", x=x, y=30) for step, x in enumerate(range(30, 35))]
-    assert check(AgentState(actions=calls), AgentConfig()) == Stop("stuck")
+    stopped = check(AgentState(actions=calls), AgentConfig())
+    assert stopped is not None and stopped.reason == "stuck"
     child = projected_element(button, parent_index=1)
     assert (
         element_at(screen_view(elements=(projected_element(container), child)), (30, 30)) == child

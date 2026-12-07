@@ -7,26 +7,28 @@ from mobilerun.models.recording import Fingerprint
 from mobilerun_core import Action
 
 from mobilerun_agents.agent.memory.blocks.history import HistoryBlock
+from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.progress.guard import check
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord, AgentState
-from mobilerun_agents.agent.workflows.guards import Stop, check
-from mobilerun_agents.config.user_config import AgentConfig
+from mobilerun_agents.config.user_config import AgentConfig, MobileConfig
 from tests.unit.screen_fixtures import screen_view
 
 
 @pytest.mark.parametrize(
-    ("screens", "names", "max_steps", "reason"),
+    ("screens", "names", "max_steps", "reason", "message"),
     [
-        ("AB", "a", 1, "max_steps"),
-        ("AAAAA", "aaaa", 25, None),
-        ("AAAAAA", "abcde", 25, "stuck"),
-        ("AAAAA", "abcd", 25, None),
-        ("ABABABA", "abcdef", 25, None),
-        ("ABABABABA", "abcdefgh", 25, "cycle"),
-        ("ABABABACA", "abcdefgh", 25, None),
+        ("AB", "a", 1, "max_steps", "Stopped: reached the step limit (1)."),
+        ("AAAAA", "aaaa", 25, None, None),
+        ("AAAAAA", "abcde", 25, "stuck", "Stopped: screen unchanged for 5 steps."),
+        ("AAAAA", "abcd", 25, None, None),
+        ("ABABABA", "abcdef", 25, None, None),
+        ("ABABABAB", "abcdefg", 25, "cycle", "Stopped: visited the same screen 4 times."),
+        ("ABABABABA", "abcdefgh", 25, "cycle", "Stopped: visited the same screen 4 times."),
+        ("ABABABACA", "abcdefgh", 25, None, None),
     ],
 )
-def test_guards(screens, names, max_steps, reason):
+def test_guards(screens, names, max_steps, reason, message):
     snapshots = [
         StepSnapshot(
             ui=screen_view(), fingerprint=Fingerprint(app=None, activity=None, elements=(screen,))
@@ -51,6 +53,7 @@ def test_guards(screens, names, max_steps, reason):
         )
     stopped = check(state, AgentConfig())
     assert (stopped.reason if stopped else None) == reason
+    assert (stopped.message if stopped else None) == message
 
 
 @pytest.mark.anyio
@@ -137,9 +140,12 @@ async def test_zip_sheet_repeat_ignores_carousel_changes(variation):
             )
         else:
             assert "repeated" not in hints
-        assert check(state, config) == (
-            Stop("stuck") if step == 5 and variation in {"same", "index"} else None
-        )
+        stopped = check(state, config)
+        if step == 5 and variation in {"same", "index"}:
+            assert stopped is not None and stopped.reason == "stuck"
+            assert stopped.message == "Stopped: repeated the same action 5 times."
+        else:
+            assert stopped is None
 
 
 def test_target_uses_before_snapshot_not_element_index():
@@ -228,14 +234,16 @@ async def test_progress_note_and_guard_count_the_same_history(
         threshold = "cycle_fail_after"
         pattern = r"been on this screen (\d+) times"
 
-    hints = await HistoryBlock(config=AgentConfig(**common)).render(state)
+    hints = await HistoryBlock(config=AgentConfig.model_validate(common)).render(state)
     match = re.search(pattern, hints)
     note_count = int(match[1]) if match else 0
     guard_count = max(
         (
             value
             for value in range(1, len(state.actions) + 2)
-            if check(state, AgentConfig(**common, **{threshold: value})) == Stop(reason)
+            if (stopped := check(state, AgentConfig.model_validate({**common, threshold: value})))
+            is not None
+            and stopped.reason == reason
         ),
         default=0,
     )
@@ -244,14 +252,38 @@ async def test_progress_note_and_guard_count_the_same_history(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("screens", "calls_per_step", "note"),
+    ("screens", "calls_per_step", "repeat_target", "note"),
     [
-        ("AAAA", (3, 1, 1), "unchanged after 3 consecutive steps"),
-        ("ABABABA", (2, 1, 2, 1, 1, 1), "been on this screen 3 times"),
+        ("AAAA", (3, 1, 1), False, "unchanged after 3 consecutive steps"),
+        ("ABABABA", (2, 1, 2, 1, 1, 1), False, "been on this screen 3 times"),
+        ("ABCD", (1, 1, 1), True, "tap on (12, 12) repeated 3×"),
     ],
 )
-async def test_default_progress_note_precedes_stop(screens, calls_per_step, note):
+async def test_default_progress_note_precedes_stop(screens, calls_per_step, repeat_target, note):
     state = _history(screens, calls_per_step)
-    config = AgentConfig()
-    assert check(state, config) is None
-    assert note in await HistoryBlock(config=config).render(state)
+    if repeat_target:
+        for record in state.actions:
+            record.action = Action("tap", {"x": 12, "y": 12}, "tool")
+    config = MobileConfig()
+    assert check(state, config.agent) is None
+    memory = RunMemory.for_executor(config, "android")
+    try:
+        (message,) = await memory.aget(state=state)
+        assert note in message.content
+        assert "<history>" not in message.content
+        if screens.startswith("ABA"):
+            assert "You were on this screen at step 5. Last action here: tap" in message.content
+    finally:
+        await memory.aclose()
+
+
+@pytest.mark.anyio
+async def test_configured_history_and_progress_render_warnings_once():
+    config = MobileConfig(memory={"executor": {"blocks": ["history", "progress"]}})
+    memory = RunMemory.for_executor(config, "android")
+    try:
+        (message,) = await memory.aget(state=_history("AAAA", (1, 1, 1)))
+        assert "1 · tap" in message.content
+        assert message.content.count("unchanged after 3 consecutive steps") == 1
+    finally:
+        await memory.aclose()

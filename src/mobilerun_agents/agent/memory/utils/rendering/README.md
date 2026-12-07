@@ -7,6 +7,7 @@
 **Contents:**
 
 - `read.py` — Renders from current workflow state.
+- `progress.py` — Renders guard warnings and the last action on the current screen for executor memory.
 - `template.py` — Formats blocks and retains supported media.
 
 

@@ -15,6 +15,7 @@ from ...blocks.history import HistoryBlock
 from ...blocks.last_step import LastStepBlock
 from ...blocks.last_subgoal import LastSubgoalBlock
 from ...blocks.notes import NotesBlock
+from ...blocks.progress import ProgressBlock
 from ...blocks.subgoals import SubgoalHistoryBlock
 from ...blocks.unavailable import UnavailableBlock
 from ...models import AgentRole, BlockContext, BlockFactory
@@ -60,7 +61,17 @@ def _last_step(context: BlockContext) -> LastStepBlock:
 def _history(context: BlockContext) -> HistoryBlock:
     _require_agent("history", context, "executor")
     options = HistoryOptions.model_validate(context.options)
-    return HistoryBlock(steps=options.steps, config=context.config.agent)
+    return HistoryBlock(
+        steps=options.steps,
+        config=context.config.agent,
+        include_progress="progress" not in context.role_config.blocks,
+    )
+
+
+def _progress(context: BlockContext) -> ProgressBlock:
+    _require_agent("progress", context, "executor")
+    Section.model_validate(context.options)
+    return ProgressBlock(config=context.config.agent)
 
 
 def _app_cards(context: BlockContext) -> AppCardBlock | UnavailableBlock:
@@ -96,6 +107,7 @@ BUILTIN: Mapping[str, BlockFactory] = MappingProxyType(
         "setup": _setup,
         "goal": _goal,
         "last_step": _last_step,
+        "progress": _progress,
         "history": _history,
         "app_cards": _app_cards,
         "notes": _notes,

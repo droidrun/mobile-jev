@@ -10,9 +10,10 @@
 - `app_cards.py` — local app-specific guidance for the current platform.
 - `notes.py` — opt-in notes for either role, with a `note` tool to save facts between turns.
 - `goal.py` — the run goal and any saved notes, unless a separate `notes` block renders them.
-- `history.py` — older executor steps and progress warnings.
+- `history.py` — older executor steps, plus progress warnings if `progress` is not configured.
 - `last_step.py` — the previous executor step and a text summary of its screen transition. It does not store or render screenshots.
 - `last_subgoal.py` — the latest planner subgoal result and failure evidence.
+- `progress.py` — guard warnings and latest action on the current screen, without older step history.
 - `subgoals.py` — older planner subgoal history.
 - `unavailable.py` — marker for a block not supported on the current platform.
 

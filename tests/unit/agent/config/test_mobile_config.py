@@ -39,7 +39,7 @@ def test_old_top_level_memory_blocks_has_a_migration_message(tmp_path):
 
 def test_memory_block_defaults_and_custom_order():
     default = MobileConfig().memory
-    assert default.executor.blocks == ["setup", "goal", "last_step", "app_cards"]
+    assert default.executor.blocks == ["setup", "goal", "last_step", "progress", "app_cards"]
     assert default.chat_history_ratio == 0.7
     assert default.planner.blocks == [
         "setup",

@@ -55,7 +55,7 @@ To add context without replacing the operator, [write a memory block](src/mobile
 | Planning total budget | 40 steps shared by planner turns and executor actions (`agent.planning_max_steps`) |
 | Planning subgoal budget | 10 (`agent.planning.subgoal_steps`) |
 | Memory token budget | 50,000 (`memory.token_limit`), with 70% for LLM executor chat history (`memory.chat_history_ratio`) |
-| Progress guards | Stop after 5 identical calls on the same target, 5 unchanged-screen steps, or 4 returns to an already seen screen. Opt into the `history` memory block for warnings before these limits. |
+| Progress guards | Stop after 5 identical calls on the same target, 5 unchanged-screen steps, or 4 visits to the same screen. The default `progress` memory block warns before these limits. |
 | Vision | Profile/provider-dependent; override with `--vision off|on|only` |
 | Screen settling | Pause 100 ms before observing after an action (`agent.settle_delay: 0.1`, in seconds; `0` disables it) |
 

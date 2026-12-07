@@ -6,7 +6,7 @@
 
 **Contents:**
 
-- `counts.py` — Progress counters for workflow guards and history.
+- `counts.py` — Progress counters for workflow guards and the progress and history warnings.
 
 
 **Examples:** See the [parent package](../README.md) for usage.
