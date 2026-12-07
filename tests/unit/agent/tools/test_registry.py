@@ -15,9 +15,11 @@ from mobilerun.core.extensions import (
     function,
     tool_dispatch_guard,
 )
+from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.macro import MacroPlayer, build_macro, load_macro
+from mobilerun.models import SmsMessage
 from pydantic import (
     AfterValidator,
     AliasChoices,
@@ -514,19 +516,21 @@ async def test_verification_code_is_delivered_only_once_and_masks_generic_result
     assert "482913" not in (rec.run_dir / "steps.jsonl").read_text()
 
 
-def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch):
-    class Number(Extension):
-        id = "fixture-number"
-        phone_number = device_id = None
+@pytest.mark.parametrize("base", [Extension, PhoneNumber], ids=["structural", "nominal"])
+def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch, base):
+    class Number(base):
+        phone_number = None
 
-        async def messages(self) -> list[str]:
+        async def messages(self, *, after: datetime | None = None) -> list[SmsMessage]:
             return []
 
-        async def wait_for_code(self) -> str:
+        async def wait_for_code(
+            self, *, sender: str | None = None, timeout: float = 60, after: datetime | None = None
+        ) -> str:
             return "482913"
 
         @function(name="deliver")
-        async def send(self) -> None:
+        async def send(self, to: str, text: str) -> SmsMessage:
             pytest.fail("Sending must not reach the service")
 
     number = Number(name="sms")

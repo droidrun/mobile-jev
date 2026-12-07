@@ -20,15 +20,15 @@ from mobilerun.core.extensions import (
     get_function_declaration,
     tool_dispatch_guard,
 )
+from mobilerun.core.mailbox import Mailbox
+from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
-from mobilerun.interfaces import Mailbox, PhoneNumber
 from mobilerun.models.context import JSONValue
 from mobilerun.utils.codes import verification_read_codes
 from mobilerun.utils.credentials.masking import CredentialMasks
 from mobilerun.utils.redaction import Redactor, mask_step_args, secret_scope
 from mobilerun_core import AsyncDevice, StaleElement
 from pydantic import BaseModel, ValidationError
-from typing_extensions import get_protocol_members
 
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.utils.targets.action import ActionTarget
@@ -46,7 +46,7 @@ from .projections.entry import ToolEntry, VerificationRead, VerificationRole
 from .utils.naming.alias import model_name
 from .utils.privacy.values import sensitive_values
 
-_VERIFICATION_PROTOCOLS: tuple[tuple[VerificationRole, type], ...] = (
+_VERIFICATION_CONTRACTS: tuple[tuple[VerificationRole, type[Mailbox] | type[PhoneNumber]], ...] = (
     ("mailbox", Mailbox),
     ("phone_number", PhoneNumber),
 )
@@ -113,7 +113,7 @@ class ToolRegistry:
                 if target is not None and target is not device:
                     raise ValueError("Credential provider is bound to a different device")
             owner_type = type(owner)
-            for role, protocol in _VERIFICATION_PROTOCOLS:
+            for role, contract in _VERIFICATION_CONTRACTS:
                 # The compiler binds class methods even when the instance shadows them.
                 if not all(
                     (
@@ -122,10 +122,10 @@ class ToolRegistry:
                             isinstance(method, (staticmethod, classmethod))
                             and callable(method.__func__)
                         )
-                        if isfunction(getattr_static(protocol, name, None))
+                        if isfunction(getattr_static(contract, name, None))
                         else getattr_static(owner, name, _MISSING) is not _MISSING
                     )
-                    for name in get_protocol_members(protocol)
+                    for name in contract.__abstractmethods__
                 ):
                     continue
                 # Protect canonical public names and declarations of protected Python methods.
