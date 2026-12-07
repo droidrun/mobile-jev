@@ -97,6 +97,9 @@ async def build_llm(
             raise ValueError("Ollama does not support transport retries.")
 
     llm = entry.adapter(**kwargs)
+    if provider == "gemini" and "context_window" not in options:
+        # The offline fallback avoids discovery; it is not a known model window.
+        llm.model_fields_set.discard("context_window")
     # These adapters check a local model registry. Others can accept arbitrary
     # model IDs or use a live metadata lookup, so do not probe them here.
     if provider in {"openai", "anthropic"}:

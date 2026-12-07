@@ -39,7 +39,8 @@ def test_old_top_level_memory_blocks_has_a_migration_message(tmp_path):
 
 def test_memory_block_defaults_and_custom_order():
     default = MobileConfig().memory
-    assert default.executor.blocks == ["setup", "goal", "last_step", "history", "app_cards"]
+    assert default.executor.blocks == ["setup", "goal", "last_step", "app_cards"]
+    assert default.chat_history_ratio == 0.7
     assert default.planner.blocks == [
         "setup",
         "goal",
@@ -59,6 +60,17 @@ def test_memory_block_defaults_and_custom_order():
     assert custom.executor.blocks == ["history", "price_watch", "goal"]
     assert custom.planner.blocks == default.planner.blocks
     assert custom.planner.options == {"subgoal_history": {"subgoals": 2}}
+
+
+def test_default_memory_token_budget():
+    assert MobileConfig().memory.token_limit == 50_000
+
+
+@pytest.mark.parametrize("ratio", [-0.1, 0, 1, 1.1, float("nan")])
+def test_chat_history_ratio_must_leave_room_for_both_history_and_blocks(ratio):
+    with pytest.raises(ValidationError, match="memory.chat_history_ratio") as error:
+        MobileConfig.model_validate({"memory": {"chat_history_ratio": ratio}})
+    assert error.value.errors()[0]["type"] in {"greater_than", "less_than", "finite_number"}
 
 
 @pytest.mark.parametrize(

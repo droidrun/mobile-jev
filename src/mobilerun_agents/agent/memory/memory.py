@@ -84,7 +84,7 @@ class RunMemory(Memory):
             cls.from_defaults(
                 session_id=session_id,
                 token_limit=config.token_limit,
-                chat_history_token_ratio=0,
+                chat_history_token_ratio=config.chat_history_ratio,
                 insert_method=config.insert_method,
                 memory_blocks=blocks,
                 memory_blocks_template=BlockPrompt(),

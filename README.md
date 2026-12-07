@@ -54,13 +54,14 @@ To add context without replacing the operator, [write a memory block](src/mobile
 | Agent step budget | 25 (`agent.max_steps`) |
 | Planning total budget | 40 steps shared by planner turns and executor actions (`agent.planning_max_steps`) |
 | Planning subgoal budget | 10 (`agent.planning.subgoal_steps`) |
-| Progress guards | Note after 3 identical calls on the same target in a row and stop after 5; note after 3 unchanged-screen steps and stop after 5; note after 3 returns to an already seen screen and stop after 4 |
+| Memory token budget | 50,000 (`memory.token_limit`), with 70% for LLM executor chat history (`memory.chat_history_ratio`) |
+| Progress guards | Stop after 5 identical calls on the same target, 5 unchanged-screen steps, or 4 returns to an already seen screen. Opt into the `history` memory block for warnings before these limits. |
 | Vision | Profile/provider-dependent; override with `--vision off|on|only` |
 | Screen settling | Pause 100 ms before observing after an action (`agent.settle_delay: 0.1`, in seconds; `0` disables it) |
 
 ## Saved data and diagnostics
 
-The agent observes, selects, acts, and finishes. A planning run shares the same device, screen, and recorder with each child, but creates fresh executor memory for each subgoal. Last-step memory is text-only. Vision-enabled models can see the current live screen; model images are not stored in workflow state or exported to traces. Full screen recording is a separate, explicit choice.
+The agent observes, selects, acts, and finishes. A planning run shares the same device, screen, and recorder with each child, but creates fresh executor memory for each subgoal. LLM executors remember recent text turns and the latest action result. Vision-enabled models can see the current live screen; model images are not stored in chat history or workflow state, or exported to traces. Full screen recording is a separate, explicit choice.
 
 Each planner turn and executor action costs one step. Override the total with `PlanningOperator().do(device, goal, max_steps=...)`. If the planner takes the last step, it must call `complete` and report what blocked it if the goal is unfinished.
 

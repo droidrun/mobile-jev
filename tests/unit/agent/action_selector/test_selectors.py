@@ -6,6 +6,10 @@ import pytest
 from llama_index.core.base.llms.types import TextBlock, ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, ImageBlock
 from llama_index.core.memory.memory import DEFAULT_MEMORY_BLOCKS_TEMPLATE
+from llama_index.llms.anthropic.utils import messages_to_anthropic_messages
+from llama_index.llms.google_genai.utils import prepare_chat_params
+from llama_index.llms.openai.utils import to_openai_message_dict, to_openai_responses_message_dict
+from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
 from mobilerun.models.screen import ScreenView
@@ -23,11 +27,19 @@ from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.action_selector.llm.models import Capabilities
 from mobilerun_agents.agent.events import Detail, Observed
 from mobilerun_agents.agent.logs import ConsoleLog
+from mobilerun_agents.agent.memory import read_memory
 from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.tools.declarations.decorator import tool
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord
-from mobilerun_agents.config.user_config import DecisionConfig, MobileConfig, ToolsConfig
+from mobilerun_agents.agent.workflows.utils.verification.feedback import VerificationPrompt
+from mobilerun_agents.config.user_config import (
+    DecisionConfig,
+    MemoryConfig,
+    MobileConfig,
+    ToolsConfig,
+)
 from tests.unit.agent.action_selector.fixtures import Turn
 from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, execute_tool, fake_device
 
@@ -179,7 +191,6 @@ async def test_executor_request_renders_default_memory_order():
                 "setup",
                 "goal",
                 "last_step",
-                "history",
                 "app_cards",
             ]
             assert "Inbox (current observation)" not in memory.content
@@ -213,6 +224,188 @@ async def test_executor_request_renders_default_memory_order():
         assert (await turn.select(Chat("off"))).calls[0].tool_name == "wait"
     finally:
         await turn.memory.aclose()
+
+
+@pytest.mark.anyio
+async def test_llm_replays_text_turns_without_images_or_unmatched_native_calls(image):
+    requests = []
+
+    class Chat(LLMSelector):
+        @property
+        def supports_native_tool_calls(self):
+            return True
+
+        async def _achat(self, messages, **kwargs):
+            requests.append(messages)
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    blocks=[
+                        TextBlock(text=f"Thought {len(requests)}"),
+                        ToolCallBlock(tool_name="wait", tool_call_id="provider-id", tool_kwargs={}),
+                    ],
+                )
+            )
+
+    turn = await _visual_turn(image, "Find order", native_names={"wait"})
+    turn.memory = RunMemory.for_executor(MobileConfig(), "android")
+    try:
+        for step in (1, 2, 3):
+            turn.state.repair = f"Screen hint {step}"
+            selection = await turn.select(Chat())
+            assert selection.chat_turn is not None
+            await turn.memory.aput_messages(list(selection.chat_turn))
+        stored = await read_memory(turn.memory, turn.ctx)
+        assert [msg.role for msg in stored] == ["user", "assistant"] * 3
+        assert [msg.content for msg in stored[1::2]] == [
+            "Thought 1\nwait({})",
+            "Thought 2\nwait({})",
+            "Thought 3\nwait({})",
+        ]
+        assert all(f"Screen hint {step}" in msg.content for step, msg in enumerate(stored[::2], 1))
+        assert all(isinstance(block, TextBlock) for msg in stored for block in msg.blocks)
+
+        system, user1, assistant1, user2, assistant2, current = requests[2]
+        assert "<goal>" in user2.content and "Find order" in user2.content
+        assert "Screen hint 1" in user1.content and "Screen hint 2" in user2.content
+        assert isinstance(current.blocks[-1], ImageBlock)
+        assert all(isinstance(block, TextBlock) for msg in requests[2][:-1] for block in msg.blocks)
+        for message in (assistant1, assistant2):
+            expected = message.content
+            assert to_openai_message_dict(message) == {"role": "assistant", "content": expected}
+            assert to_openai_responses_message_dict(message) == {
+                "role": "assistant",
+                "content": expected,
+            }
+        anthropic, _ = messages_to_anthropic_messages(requests[2])
+        assert anthropic[1]["content"] == [{"type": "text", "text": "Thought 1\nwait({})"}]
+        _, gemini, uploads = await prepare_chat_params("gemini-2.5-flash", requests[2], "inline")
+        assert not uploads
+        assert gemini["history"][1].role == "model"
+        assert gemini["history"][1].parts[0].text == "Thought 1\nwait({})"
+        assert system.role == "system"
+    finally:
+        await turn.memory.aclose()
+
+
+@pytest.mark.anyio
+async def test_llm_chat_history_does_not_store_sensitive_inputs_or_verification_feedback():
+    declared = "fake-declared-secret"
+    code = "739265"
+
+    @tool(sensitive_parameters=frozenset({"text"}))
+    async def write_private(text: str) -> None:
+        """Write a private value."""
+
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert any(code in msg.content for msg in messages[:-1])
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=(
+                        f"Using {declared} and {code}. <function_calls>"
+                        f'<invoke name="write_private"><parameter name="text">{declared}'
+                        "</parameter></invoke></function_calls>"
+                    ),
+                )
+            )
+
+    turn = _wait_turn()
+    turn.registry = turn.registry.with_tools([write_private])
+    turn.registry.redactor.remember_codes(code)
+    turn.state.repair = f"Never retain {declared} or {code}"
+    memory = RunMemory.for_executor(MobileConfig(), "android")
+    turn.memory = VerificationPrompt.for_selection(memory, [code])
+    try:
+        selected = await turn.select(Chat("off"))
+        assert selected.calls[0].tool_kwargs == {"text": declared}
+        assert await memory.aget_all() == []
+        assert selected.chat_turn is not None
+        stored = selected.chat_turn
+        assert [msg.role for msg in stored] == ["user", "assistant"]
+        assert stored[-1].content == "write_private"
+        assert all(
+            declared not in msg.model_dump_json() and code not in msg.model_dump_json()
+            for msg in stored
+        )
+    finally:
+        await memory.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("opaque", [True, False], ids=["opaque-screen", "type-secret"])
+async def test_sensitive_turn_keeps_call_names_only(opaque):
+    marker = "fake-unrecognized-sensitive-value"
+    ui = ScreenView(formatted_text=marker)
+    device = fake_device()
+    if opaque:
+        ui._mask_projection = lambda _: True
+        name, parameter = "type", "text"
+        extensions = ()
+    else:
+        name, parameter = "vault__type_secret_work", "text"
+        extensions = (DictCredentials({"work": "fake-vault-secret"}, device=device),)
+    typed = f'<invoke name="type"><parameter name="{parameter}">{marker}</parameter></invoke>'
+    calls = typed if opaque else f'<invoke name="{name}"></invoke>{typed}'
+    registry = ToolRegistry.from_tools(
+        device, (), ToolsConfig(), extensions=extensions, native_names={"type"}
+    )
+    turn = Turn(device=device, registry=registry, snapshot=StepSnapshot(ui=ui))
+
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=f"Saw {marker}. <function_calls>{calls}</function_calls>",
+                )
+            )
+
+    memory = RunMemory.for_executor(MobileConfig(), "android")
+    turn.memory = memory
+    try:
+        selection = await turn.select(Chat("off"))
+        assert selection.calls[-1].tool_kwargs == {parameter: marker}
+        assert selection.chat_turn is not None
+        assert [msg.content for msg in selection.chat_turn] == [
+            "***",
+            name if opaque else f"{name}\ntype",
+        ]
+    finally:
+        await memory.aclose()
+
+
+@pytest.mark.anyio
+async def test_chat_history_evicts_oldest_turns_using_configured_token_share():
+    config = MobileConfig(
+        memory=MemoryConfig.model_validate(
+            {
+                "token_limit": 20,
+                "chat_history_ratio": 0.45,
+                "executor": {"blocks": []},
+            }
+        )
+    )
+    memory = RunMemory.for_executor(config, "android")
+    memory.tokenizer_fn = str.split
+    memory.token_flush_size = 1
+    try:
+        for step in (1, 2, 3):
+            await memory.aput_messages(
+                [
+                    ChatMessage(role="user", content=f"screen {step}"),
+                    ChatMessage(role="assistant", content=f"thought {step}"),
+                ]
+            )
+        assert [msg.content for msg in await memory.aget()] == [
+            "screen 2",
+            "thought 2",
+            "screen 3",
+            "thought 3",
+        ]
+    finally:
+        await memory.aclose()
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,10 @@ blocks for each role. Put block-specific settings under `options.<block_name>`:
 
 ```yaml
 memory:
+  token_limit: 50000
+  chat_history_ratio: 0.7
   executor:
+    blocks: [setup, goal, last_step, history, app_cards]
     options:
       history: {steps: 5}
   planner:
@@ -65,7 +68,17 @@ memory:
       subgoal_history: {subgoals: 5}
 ```
 
-These history values are the defaults. Move `memory.executor.history` and
+`token_limit` and `chat_history_ratio` default to the values above. The ratio
+must be strictly between 0 and 1. At the defaults, LlamaIndex uses about 35,000
+tokens for recent LLM executor turns, leaving about 15,000 for blocks when the
+history is full. For a known model context window, the effective executor
+memory budget cannot exceed 75% of that window, starting with the first request.
+If the adapter only has a generic fallback window, the configured budget is
+used instead. The memory budget does not
+include the current screen or system instructions and is not a request-size cap.
+
+The example opts into `history`, which is not an executor default. The `steps`
+and `subgoals` values shown are the block defaults. Move `memory.executor.history` and
 `memory.planner.history` to the corresponding paths above. Remove the old
 `memory.executor.last_step_screenshot` key: memory no longer includes prior
 screenshots. If your config already uses `memory.executor.options.last_step.screenshot`,

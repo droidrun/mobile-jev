@@ -3,6 +3,7 @@
 from abc import ABC, abstractmethod
 from typing import Literal
 
+from llama_index.core.llms import ChatMessage
 from llama_index.core.memory import Memory
 from llama_index.core.tools import ToolSelection
 from mobilerun.core.screen import ScreenSnapshot
@@ -23,9 +24,14 @@ class Selection(BaseModel):
     confidence: float | None = None
     abstained: bool = False
     jev_abstention: JevAbstention | None = None
+    chat_turn: tuple[ChatMessage, ChatMessage] | None = Field(
+        default=None, exclude=True, repr=False
+    )
 
 
 class ActionSelector(ABC):
+    memory_token_limit: int | None = None
+
     @abstractmethod
     async def select(
         self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry

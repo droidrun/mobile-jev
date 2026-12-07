@@ -13,6 +13,7 @@ from workflows.events import Event, StartEvent, StopEvent
 from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Repaired, Selected
+from mobilerun_agents.agent.memory.utils.storage.privacy import scrub_chat_history
 from mobilerun_agents.agent.tools.atomic.scope import action_scope
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
 from mobilerun_agents.agent.tools.models.results import ActionResult, Completion
@@ -126,7 +127,13 @@ class AgentWorkflow(Workflow):
         session: SessionResource,
     ) -> Select | Act | Done:
         registry = self.registry if self.registry is not None else session.registry
+        limit = (
+            self.selector.memory_token_limit if isinstance(self.selector, ActionSelector) else None
+        )
+        if limit is not None:
+            memory.token_limit = min(memory.token_limit, limit)
         try:
+            await scrub_chat_history(memory, registry.redactor)
             feedback = registry.take_verification_feedback()
             prompt = VerificationPrompt.for_selection(memory, feedback) if feedback else memory
             try:
@@ -187,6 +194,15 @@ class AgentWorkflow(Workflow):
         state = await ctx.store.get_state()
         number = state.step_count + 1
         if reason is None:
+            if (turn := selection.chat_turn) is not None:
+                # LlamaIndex retains a single oversized turn by design. Don't
+                # admit one when the model has a known context limit.
+                if (
+                    limit is None
+                    or sum(len(memory.tokenizer_fn(message.content or "")) for message in turn)
+                    <= memory.token_limit * memory.chat_history_token_ratio
+                ):
+                    await memory.aput_messages(list(turn))
             ctx.write_event_to_stream(
                 Selected(
                     step=number,

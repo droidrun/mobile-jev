@@ -1,13 +1,14 @@
 from typing import Any
 
 from llama_index.core.memory import InsertMethod
-from llama_index.core.memory.memory import DEFAULT_TOKEN_LIMIT
 from pydantic import Field, PositiveInt, ValidationInfo, field_validator
 
 from .section import Section
 
+DEFAULT_TOKEN_LIMIT = 50_000
+
 _MEMORY_BLOCKS = {
-    "executor": ("setup", "goal", "last_step", "history", "app_cards"),
+    "executor": ("setup", "goal", "last_step", "app_cards"),
     "planner": ("setup", "goal", "last_subgoal", "subgoal_history"),
 }
 
@@ -19,6 +20,7 @@ class AgentMemoryConfig(Section):
 
 class MemoryConfig(Section):
     token_limit: PositiveInt = DEFAULT_TOKEN_LIMIT
+    chat_history_ratio: float = Field(default=0.7, gt=0, lt=1)
     insert_method: InsertMethod = InsertMethod.USER
     executor: AgentMemoryConfig = Field(
         default_factory=lambda: AgentMemoryConfig(blocks=list(_MEMORY_BLOCKS["executor"]))

@@ -8,6 +8,7 @@
 
 - `connection.py` — Marks the memory connection worker for log filtering.
 - `engine.py` — Owns SQLAlchemy engine configuration.
+- `privacy.py` — Scrubs newly recognized secrets from active and archived chat turns before replay.
 
 
 **Examples:** See the [parent package](../README.md) for usage.

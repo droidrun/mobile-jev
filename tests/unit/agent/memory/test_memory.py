@@ -358,7 +358,9 @@ def test_repeat_uses_the_matching_snapshot_when_two_actions_share_a_step(snapsho
     state = AgentState(current=snapshot, actions=actions)
 
     async def check():
-        memory = RunMemory.for_executor(MobileConfig(), "android")
+        memory = RunMemory.for_executor(
+            MobileConfig(memory={"executor": {"blocks": ["history"]}}), "android"
+        )
         for current, expected, unexpected in [
             (snapshot, "tap", "long_press"),
             (other, "long_press", "tap"),
@@ -408,7 +410,7 @@ def test_blocks_render_notes_but_not_current_device_context(snapshot, method):
 
 def test_default_memory_budget():
     memory = RunMemory.for_executor(MobileConfig(), "android")
-    assert (memory.token_limit, memory.chat_history_token_ratio) == (30000, 0)
+    assert (memory.token_limit, memory.chat_history_token_ratio) == (50_000, 0.7)
 
 
 def test_executor_first_turn_renders_pinned_memory_under_token_pressure():
@@ -448,7 +450,9 @@ def test_history_keeps_arguments_and_compact_lookup_result(snapshot):
                 for step, (name, args, summary) in enumerate(calls, 1)
             ]
         )
-        memory = RunMemory.for_executor(MobileConfig(), "android")
+        memory = RunMemory.for_executor(
+            MobileConfig(memory={"executor": {"blocks": ["history"]}}), "android"
+        )
         try:
             (message,) = await memory.aget(state=state)
             assert '{"query":"order","account":"private-recipient"}' in message.content
@@ -477,7 +481,12 @@ def test_executor_truncates_app_cards_before_action_history(snapshot):
                 for step in (1, 2)
             ],
         )
-        memory = RunMemory.for_executor(MobileConfig(memory={"token_limit": 300}), "android")
+        memory = RunMemory.for_executor(
+            MobileConfig(
+                memory={"token_limit": 300, "executor": {"blocks": ["history", "app_cards"]}}
+            ),
+            "android",
+        )
         try:
             (message,) = await memory.aget(state=state)
             assert "<app_cards>" not in message.content

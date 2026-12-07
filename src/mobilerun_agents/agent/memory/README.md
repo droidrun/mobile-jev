@@ -1,12 +1,16 @@
 # Run memory
 
 **Purpose:** Carry context between steps with native LlamaIndex
-`Memory.from_defaults(memory_blocks=…, token_limit=…, insert_method=…)`.
+`Memory.from_defaults(memory_blocks=…, token_limit=…, chat_history_token_ratio=…, insert_method=…)`.
 
-**What belongs here / what doesn't:** Memory has no chat history:
-blocks render history from persisted workflow state. Per-step
-instructions, the current screen and screenshot, device context, and repair hints
-belong in the caller's prompt, outside memory.
+**What belongs here / what doesn't:** Blocks render from live workflow state.
+When the executor workflow accepts a selection from the LLM, it stores the
+user prompt and the assistant's thought and calls as text. It never saves
+screenshots, provider tool-call metadata, or one-turn verification feedback.
+On sensitive turns it stores only a masked prompt and the tool names, without
+thought or arguments. Before the next selection it scrubs newly recognized
+secrets from stored active and archived chat turns.
+The planner and decision selector do not store chat history.
 
 **Contents:**
 
@@ -82,7 +86,7 @@ the defaults for that role:
 ```yaml
 memory:
   executor:
-    blocks: [setup, goal, price_watch, last_step, history, app_cards]
+    blocks: [setup, goal, price_watch, last_step, app_cards]
     options:
       price_watch: {currency: EUR}
 ```
@@ -100,6 +104,13 @@ workflow `Context` to read or edit live state.
 ## Native behavior pinned by tests
 
 - Priority 0 is never truncated, even when it exceeds the budget on its own.
+- At the default `memory.token_limit: 50000` and `memory.chat_history_ratio: 0.7`,
+  chat history gets about 35,000 tokens and blocks get about 15,000 when history
+  is full. For a known model context window, the executor lowers the effective
+  memory budget if needed to leave at least a quarter of that window outside
+  memory. LlamaIndex removes the oldest turns from active history first. For
+  a model with a known limit, a single turn too large for the history budget is
+  not stored.
 - Under pressure, LlamaIndex sorts positive priorities in ascending order and
   calls `atruncate` on priority 1 before priority 2, even though its documentation
   calls 1 the highest priority. Retained blocks render in their configured order.
@@ -112,15 +123,17 @@ workflow `Context` to read or edit live state.
 ## Executor
 
 `memory.executor.blocks` selects blocks in order. By default it lists `setup`,
-`goal`, `last_step`, `history`, and `app_cards`. App cards are available on
+`goal`, `last_step`, and `app_cards`. App cards are available on
 Android and iOS for apps with a bundled card. To disable them, omit `app_cards`
 from `memory.executor.blocks`. Delete the removed top-level `memory.blocks` key.
 `last_step` includes every call from the previous step and its screen transition.
-It includes call arguments, the executor's thought, and result summaries so the
-executor can use a just-fetched value such as a verification code.
+It includes call arguments, the executor's thought, and actual result summaries,
+which are not in the stored chat reply. Raw verification codes are available only
+to the next selector, not in this block or chat history.
 The block contains no prior screenshot. Omit
 `memory.executor.options.last_step.screenshot` or set it to `false`; use model
-profile `vision: on` for the current screen in the selector prompt. `history` shows the
+profile `vision: on` for the current screen in the selector prompt. The opt-in `history`
+block can be useful for the decision selector or to retain repeat and cycle warnings. It shows the
 previous `memory.executor.options.history.steps` steps (default `5`), excluding `last_step`,
 plus any repeat and cycle warnings. Each older action includes its arguments
 and a short result. Under token pressure app cards (priority 1) are dropped

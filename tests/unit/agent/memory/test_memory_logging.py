@@ -34,7 +34,12 @@ def test_memory_sql_debug_never_logs_rows_or_arguments(caplog):
 def test_token_budget_counts_last_step_arguments_and_truncates_history():
     async def read():
         snapshot = StepSnapshot(ui=ScreenView())
-        memory = RunMemory.for_executor(MobileConfig(memory={"token_limit": 100}), "android")
+        memory = RunMemory.for_executor(
+            MobileConfig(
+                memory={"token_limit": 100, "executor": {"blocks": ["last_step", "history"]}}
+            ),
+            "android",
+        )
         state = AgentState(current=snapshot)
         try:
             for step in range(1, 4):

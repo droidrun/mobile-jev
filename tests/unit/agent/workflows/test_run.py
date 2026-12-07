@@ -687,6 +687,177 @@ def test_empty_llm_response_repairs_on_same_observation(tmp_path, monkeypatch):
     assert f"<repair>{reason}</repair>" in selector.requests[1][-1].content
 
 
+def test_workflow_commits_only_accepted_llm_turns(tmp_path, monkeypatch):
+    from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
+    from mobilerun_agents.config.user_config import AgentConfig
+
+    class Chat(LLMSelector):
+        stored = []
+
+        async def select(self, ctx, device, memory, registry):
+            self.stored.append(await memory.aget_all())
+            return await super().select(ctx, device, memory, registry)
+
+        async def _achat(self, messages, **kwargs):
+            reply = [
+                '<invoke name="write"><parameter name="text">reject</parameter></invoke>' * 2,
+                '<invoke name="write"><parameter name="text">repair</parameter></invoke>',
+                '<invoke name="complete"><parameter name="success">true</parameter>'
+                '<parameter name="message">done</parameter></invoke>',
+            ][len(self.stored) - 1]
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=f"<function_calls>{reply}</function_calls>",
+                )
+            )
+
+    selector = Chat("off", AgentConfig(parallel_tools=True))
+    result, _, _, _, _ = asyncio.run(
+        run(
+            tmp_path,
+            monkeypatch,
+            [],
+            [],
+            selector=selector,
+            config=AgentConfig(parallel_tools=False),
+        )
+    )
+    assert result.status.success
+    assert [len(messages) for messages in selector.stored] == [0, 0, 2]
+    assert "Call exactly one tool" in selector.stored[2][0].content
+
+
+def test_workflow_scrubs_a_newly_learned_code_before_replay(tmp_path, monkeypatch):
+    from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
+
+    code = "739265"
+
+    class Chat(LLMSelector):
+        async def select(self, ctx, device, memory, registry):
+            self.memory = memory
+            self.redactor = registry.redactor
+            return await super().select(ctx, device, memory, registry)
+
+        async def _achat(self, messages, **kwargs):
+            if self.redactor.redact(code) == code:
+                thought = f"Found {code}."
+                reply = '<invoke name="write"><parameter name="text">learn</parameter></invoke>'
+            else:
+                stored = await self.memory.aget_all()
+                assert len(stored) == 2
+                assert all(code not in msg.model_dump_json() for msg in (*stored, *messages))
+                assert "Found ***." in stored[1].content
+                thought = "Done."
+                reply = (
+                    '<invoke name="complete"><parameter name="success">true</parameter>'
+                    '<parameter name="message">done</parameter></invoke>'
+                )
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=f"{thought} <function_calls>{reply}</function_calls>",
+                )
+            )
+
+    selector = Chat("off")
+    result, _, _, _, _ = asyncio.run(
+        run(
+            tmp_path,
+            monkeypatch,
+            [],
+            [],
+            selector=selector,
+            on_write=lambda: selector.redactor.remember_codes(code),
+        )
+    )
+    assert result.status.success
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("oversize", [False, True])
+async def test_ollama_default_window_caps_accepted_chat_history(tmp_path, monkeypatch, oversize):
+    from mobilerun_agents.agent.action_selector.llm.factory import build_llm
+    from mobilerun_agents.agent.action_selector.llm.llama_index import LlamaIndexLLMSelector
+    from mobilerun_agents.config.user_config import MemoryConfig
+
+    llm = await build_llm("ollama", "offline-fixture")
+    assert llm.context_window == 32_768
+
+    class Chat(LlamaIndexLLMSelector):
+        budgets = []
+        history_sizes = []
+
+        async def select(self, ctx, device, memory, registry):
+            self.budgets.append(memory.token_limit * memory.chat_history_token_ratio)
+            self.history_sizes.append(len(await memory.aget_all()))
+            return await super().select(ctx, device, memory, registry)
+
+        async def _achat(self, messages, **kwargs):
+            reply = [
+                "",
+                '<invoke name="write"><parameter name="text">learn</parameter></invoke>',
+                '<invoke name="complete"><parameter name="success">true</parameter>'
+                '<parameter name="message">done</parameter></invoke>',
+            ][len(self.budgets) - 1]
+            thought = " note" * 18_000 if oversize and len(self.budgets) == 2 else ""
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=f"{thought}<function_calls>{reply}</function_calls>",
+                )
+            )
+
+    selector = Chat(llm, vision="off")
+    result, _, _, _, _ = await run(tmp_path, monkeypatch, [], [], selector=selector)
+    assert result.status.success
+    assert selector.budgets == [0.7 * 24_576] * 3
+    assert selector.history_sizes == [0, 0, 0 if oversize else 2]
+    assert MemoryConfig().token_limit == 50_000
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["openai_like", "openrouter", "grok", "gemini"])
+@pytest.mark.parametrize("explicit_window", [False, True])
+async def test_context_cap_distinguishes_explicit_window_from_fallback(
+    tmp_path, monkeypatch, provider, explicit_window
+):
+    from mobilerun_agents.agent.action_selector.llm.factory import build_llm
+    from mobilerun_agents.agent.action_selector.llm.llama_index import LlamaIndexLLMSelector
+
+    # Even explicitly setting the same number as the library fallback is meaningful.
+    options = {"context_window": 3900} if explicit_window else {}
+    llm = await build_llm(provider, "offline-fixture", "fake", **options)
+
+    class Chat(LlamaIndexLLMSelector):
+        budgets = []
+
+        async def select(self, ctx, device, memory, registry):
+            self.budgets.append(memory.token_limit)
+            return await super().select(ctx, device, memory, registry)
+
+        async def _achat(self, messages, **kwargs):
+            reply = (
+                '<invoke name="write"><parameter name="text">first</parameter></invoke>'
+                if len(self.budgets) == 1
+                else '<invoke name="complete"><parameter name="success">true</parameter>'
+                '<parameter name="message">done</parameter></invoke>'
+            )
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content=f"<function_calls>{reply}</function_calls>",
+                )
+            )
+
+    selector = Chat(llm, vision="off", supports_native=False)
+    result, _, _, _, _ = await run(tmp_path, monkeypatch, [], [], selector=selector)
+    assert result.status.success
+    expected = 2925 if explicit_window else 50_000
+    assert selector.budgets[-1] == expected
+    assert selector.budgets == [expected] * 2
+
+
 @pytest.mark.parametrize("vision,captures", [("off", 0), ("on", 2), ("only", 2)])
 def test_tree_screenshot_is_only_fetched_by_vision_selector(
     tmp_path, monkeypatch, vision, captures
@@ -729,8 +900,9 @@ def test_structural_screen_change_is_live_model_context(
     assert phone.captures == 0 and selector.captures_at_entry == [0, 0]
     assert not selector.requests[0][-1].content.startswith("Previous action")
     assert selector.requests[1][-1].content.splitlines()[0] == line
-    assert "<last_step>" in selector.requests[1][-2].content
-    assert "Screen changed:" in selector.requests[1][-2].content
+    assert "<last_step>" in selector.requests[1][-3].content
+    assert "Screen changed:" in selector.requests[1][-3].content
+    assert selector.requests[1][-2].content == 'write({"text": "hello"})'
 
 
 @pytest.mark.parametrize(

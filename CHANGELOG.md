@@ -8,3 +8,4 @@
 - Use the framework's `device_command` for `agent run`. `--config` selects device settings; `--agent-config` selects agent settings. Attaching to an existing cloud phone requires login but not separate consent. Core operations that require approval prompt interactively or require `--yes` in non-interactive runs. Macro recovery grants only scoped indexed-tap approval when the selected agent uses it; that grant does not allow commerce.
 - Use the framework's account task client for `agent task trajectory`. Retrieval does not authorize purchases, and screenshots are downloaded only with `--out`.
 - Declare Mobilerun plugin API version 1 in add-on entry-point modules.
+- Give LLM executors text-only, redacted chat history for accepted selections. The default memory budget is now 50,000 tokens, with 70% for chat history and a lower effective budget for models with smaller context windows. Keep `last_step` for action feedback; the older `history` block is opt-in.

@@ -21,6 +21,10 @@ class DelegatingSelector(ActionSelector):
         delegate: ActionSelector,
     ) -> None:
         self.primary, self.delegate = primary, delegate
+        # Both selectors share history that must fit the delegate when it is needed.
+        match delegate:
+            case ActionSelector(memory_token_limit=limit):
+                self.memory_token_limit = limit
         self._extra = (
             AtomicTool(
                 Action("delegate", {}, "tool"),

@@ -12,7 +12,11 @@ from llama_index.core.tools import ToolSelection
 from mobilerun_core import AsyncDevice
 from workflows import Context
 
-from mobilerun_agents.agent.action_selector.base import ActionSelector, NativeToolAPI, Selection
+from mobilerun_agents.agent.action_selector.base import (
+    ActionSelector,
+    NativeToolAPI,
+    Selection,
+)
 from mobilerun_agents.agent.logs.memory import report_memory
 from mobilerun_agents.agent.memory import read_memory
 from mobilerun_agents.agent.tools.atomic import is_native_tool
@@ -267,7 +271,35 @@ class LLMSelector(ActionSelector):
             )
         if not config.parallel_tools and len(calls) != 1:
             raise InvalidResponse(error)
-        return Selection(calls=calls, thought=parsed.thought or None)
+        thought = parsed.thought or None
+        safe_calls, safe_thought = registry.redact_selection(calls, thought)
+        sensitive = (
+            registry.sensitive_seen
+            or ui.opaque
+            or any(registry.is_sensitive_choice(call.tool_name) for call in calls)
+        )
+        # Replay calls as text: no provider-specific tool IDs, thinking blocks, or
+        # unmatched native calls. Persist a fresh user message, not the live image
+        # or one-turn verification feedback injected into context.
+        if sensitive:
+            assistant = [call.tool_name for call in safe_calls]
+        else:
+            assistant = [safe_thought] if safe_thought else []
+            assistant.extend(
+                f"{call.tool_name}({json.dumps(call.tool_kwargs, ensure_ascii=False)})"
+                for call in safe_calls
+            )
+        return Selection(
+            calls=calls,
+            thought=thought,
+            chat_turn=(
+                ChatMessage(
+                    role="user",
+                    content="***" if sensitive else registry.redactor.redact(text),
+                ),
+                ChatMessage(role="assistant", content="\n".join(assistant)),
+            ),
+        )
 
     @abstractmethod
     async def _achat(self, messages: list[ChatMessage], **kwargs: Any) -> ChatResponse | None: ...
