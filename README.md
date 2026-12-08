@@ -127,5 +127,3 @@ CI requires no API keys and does not control a phone. Live `run --execute` and d
 | `scripts/doctor.mjs`    | Configuration and device connectivity checks                     |
 | `scripts/demo.mjs`      | Repeatable demo and outcome verification                         |
 | `artifacts/`            | Local-only traces, screenshots and measurements                  |
-
-MIT licensed; dependencies retain their respective licenses.
