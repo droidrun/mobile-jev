@@ -1415,7 +1415,7 @@ wheels = [
 [[package]]
 name = "mobilerun"
 version = "0.9.0"
-source = { git = "https://github.com/Cyro292/mobilerun.git?branch=feat%2Fmobilerun-base-rework#d4ae6a35dcf7c5466acc980c45f9ec0090817053" }
+source = { git = "https://github.com/Cyro292/mobilerun.git?rev=d4ae6a35dcf7c5466acc980c45f9ec0090817053#d4ae6a35dcf7c5466acc980c45f9ec0090817053" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
@@ -1509,7 +1509,7 @@ requires-dist = [
     { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
     { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
     { name = "llama-index-workflows", specifier = ">=2.16.0" },
-    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?branch=feat%2Fmobilerun-base-rework" },
+    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=d4ae6a35dcf7c5466acc980c45f9ec0090817053" },
     { name = "mobilerun-core", git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" },
     { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
