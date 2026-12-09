@@ -39,6 +39,10 @@ sources = ["src"]
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/pyproject.toml", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/AGENTS.md", "/LICENSE", "/scripts", "/tests", "/uv.lock"]
 
+[tool.uv.sources]
+mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", branch = "feat/mobilerun-base-rework" }
+mobilerun-core = { git = "https://github.com/droidrun/mobilerun-core.git", rev = "c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" }
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from click.testing import CliRunner
 from llama_index.core.llms import MockLLM
+from mobilerun.cli.base import menu, prompts
 from mobilerun.cli.devices.base import device as device_cli
 from mobilerun.cli.devices.utils.connection import device as connection_cli
-from mobilerun.cli.devices.utils.prompts import pickers
 from mobilerun.clients.local.login_store import LoginStore
 from mobilerun.models.results import ExecutionResult
 from mobilerun_core import DeviceDescriptor, HitlDenied
@@ -66,6 +66,67 @@ def test_failed_operator_result_exits_one(monkeypatch, connection):
     result = CliRunner().invoke(run, ["goal", "serial"])
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
+
+
+def test_installed_operator_can_be_selected(monkeypatch, connection):
+    module = import_module("mobilerun_agents.cli.agent.run")
+    plugin = Mock(do=AsyncMock(return_value=Mock(success=True)))
+    factory = Mock(return_value=plugin)
+    loader = Mock(return_value=factory)
+    monkeypatch.setattr(module, "load_operator", loader, raising=False)
+    result = CliRunner().invoke(run, ["goal", "serial", "--operator", "custom"])
+    assert result.exit_code == 0, result.output
+    loader.assert_called_once_with("custom")
+    factory.assert_called_once_with(extensions=())
+    plugin.do.assert_awaited_once_with(connection.device, "goal", max_steps=None)
+
+
+@pytest.mark.parametrize("no_record", [False, True])
+def test_cli_loads_operator_entry_point(monkeypatch, connection, tmp_path, no_record):
+    from importlib.metadata import EntryPoint
+
+    from mobilerun.core.operator.helpers import plugins
+    from mobilerun.core.runs import recording_policy
+
+    (tmp_path / "custom_operator.py").write_text(
+        "PLUGIN_API_VERSION = 1\n"
+        "from mobilerun.core.operator import Operator\n"
+        "from mobilerun.core.runs import recording_policy\n"
+        "from mobilerun.models.results import ExecutionResult\n"
+        "class CustomOperator(Operator):\n"
+        "    async def _execute(self, device, instruction, **kwargs):\n"
+        "        assert recording_policy()[0] == (instruction == 'record')\n"
+        "        return ExecutionResult(success=True, answer=instruction, device='fake')\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    entry = EntryPoint(
+        name="custom", value="custom_operator:CustomOperator", group="mobilerun.operators"
+    )
+    monkeypatch.setattr(plugins, "discover", lambda group: {"custom": entry})
+    goal = "do not record" if no_record else "record"
+    flags = ["--no-record"] if no_record else []
+    result = CliRunner().invoke(run, [goal, "serial", "--operator", "custom", *flags])
+    assert result.exit_code == 0, result.exception
+    assert recording_policy()[0]
+
+
+@pytest.mark.parametrize("flag,value", [("--setup", "named"), ("--vision", "off")])
+def test_plugin_options_conflict_before_loading_config_or_connecting(monkeypatch, flag, value):
+    module = import_module("mobilerun_agents.cli.agent.run")
+    config = Mock(side_effect=AssertionError("loaded agent config"))
+    device_config = Mock(side_effect=AssertionError("loaded device config"))
+    client = Mock(side_effect=AssertionError("opened client"))
+    monkeypatch.setattr(module, "load_config", config)
+    monkeypatch.setattr(device_cli.ConfigLoader, "load", device_config)
+    monkeypatch.setattr(device_cli, "open_client", client)
+
+    result = CliRunner().invoke(run, ["goal", "serial", flag, value, "--operator", "custom"])
+
+    assert result.exit_code == 2, result.exception
+    assert "--operator cannot be combined with --setup or --vision." in result.output
+    config.assert_not_called()
+    device_config.assert_not_called()
+    client.assert_not_called()
 
 
 @pytest.mark.parametrize("planner", [None, object()])
@@ -158,8 +219,8 @@ def test_goal_prompt_runs_after_device_picker_on_command_loop(monkeypatch, conne
     monkeypatch.setattr(device_cli, "is_interactive", lambda: True)
     monkeypatch.setattr(LoginStore, "resolve_api_key", lambda self: None)
     monkeypatch.setattr(connection_cli, "select_prompt_async", pick)
-    monkeypatch.setattr(pickers, "is_interactive", lambda: True)
-    monkeypatch.setattr(pickers, "text_prompt_async", prompt)
+    monkeypatch.setattr(menu, "is_interactive", lambda: True)
+    monkeypatch.setattr(prompts, "text_prompt_async", prompt)
     connection.list_devices.return_value = [entry("first"), entry("second")]
     monkeypatch.setattr(module, "build_setup", build)
     monkeypatch.setattr(AgentOperator, "do", do)

@@ -17,6 +17,7 @@ from workflows.context.serializers import JsonSerializer
 from workflows.events import StartEvent, StopEvent
 
 from mobilerun_agents.agent.action_selector.base import ActionSelector
+from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
 from mobilerun_agents.agent.action_selector.llm.models import Capabilities
 from mobilerun_agents.agent.memory.blocks.last_subgoal import LastSubgoalBlock
 from mobilerun_agents.agent.memory.blocks.notes import NotesBlock
@@ -90,10 +91,12 @@ async def test_llama_index_requires_a_valid_planner_tool_call(memory):
     llm = Replies()
     planner = LlamaIndexPlanner(llm)
 
-    plan = await planner.plan(ctx, memory)
+    plan = await planner.plan(ctx, LlamaIndexPromptMemory(memory))
     assert plan == Plan(("Read battery",))
     assert plan.findings == ()
-    assert await planner.plan(ctx, memory) == Finish(True, "Battery at 100%")
+    assert await planner.plan(ctx, LlamaIndexPromptMemory(memory)) == Finish(
+        True, "Battery at 100%"
+    )
     messages, tools = llm._requests[1]
     assert [tool.metadata.get_name() for tool in tools] == ["set_plan", "complete"]
     assert [message.role.value for message in messages] == ["system", "user", "user"]
@@ -108,7 +111,7 @@ async def test_set_plan_carries_findings(memory):
     llm = Replies()
     llm._calls = [("set_plan", {"subgoals": ["Check tablet"], "findings": ["Phone battery: 100%"]})]
 
-    plan = await LlamaIndexPlanner(llm).plan(ctx, memory)
+    plan = await LlamaIndexPlanner(llm).plan(ctx, LlamaIndexPromptMemory(memory))
 
     assert plan == Plan(("Check tablet",), findings=("Phone battery: 100%",))
     _, (set_plan, _) = llm._requests[0]
@@ -133,13 +136,15 @@ async def test_last_planner_turn_offers_only_complete_even_during_repair(remaini
     await ctx.store.set_state(
         PlanningState(goal="Read battery", planner_turns=1, executor_steps=2, max_steps=5)
     )
-    assert await planner.plan(ctx, memory) == Plan(("Read battery",))
+    assert await planner.plan(ctx, LlamaIndexPromptMemory(memory)) == Plan(("Read battery",))
     await ctx.store.set_state(
         PlanningState(
             goal="Read battery", planner_turns=3 - remaining, executor_steps=2, max_steps=5
         )
     )
-    assert await planner.plan(ctx, memory) == Finish(False, "Battery settings are locked.")
+    assert await planner.plan(ctx, LlamaIndexPromptMemory(memory)) == Finish(
+        False, "Battery settings are locked."
+    )
 
     earlier, *last = llm._requests
     assert [tool.metadata.get_name() for tool in earlier[1]] == ["set_plan", "complete"]
@@ -180,7 +185,7 @@ async def test_last_planner_turn_repairs_blank_failure_message(memory):
         ("complete", {"success": False, "message": "Battery settings are locked."}),
     ]
 
-    assert await LlamaIndexPlanner(llm).plan(ctx, memory) == Finish(
+    assert await LlamaIndexPlanner(llm).plan(ctx, LlamaIndexPromptMemory(memory)) == Finish(
         False, "Battery settings are locked."
     )
     assert len(llm._requests) == 2
@@ -267,9 +272,9 @@ async def test_text_planner_does_not_read_pixels_from_a_bound_screen(monkeypatch
     await ctx.store.set_state(PlanningState(goal="Check the battery", current=snapshot))
     llm = Replies()
     llm._calls = [("complete", {"success": True, "message": "Battery at 100%"})]
-    assert await LlamaIndexPlanner(llm).with_screen(live).plan(ctx, memory) == Finish(
-        True, "Battery at 100%"
-    )
+    assert await LlamaIndexPlanner(llm).with_screen(live).plan(
+        ctx, LlamaIndexPromptMemory(memory)
+    ) == Finish(True, "Battery at 100%")
 
 
 @pytest.mark.anyio
@@ -282,7 +287,7 @@ async def test_planner_config_orders_blocks_and_keeps_findings_in_goal():
     config = MobileConfig(memory={"planner": {"blocks": ["goal", "setup"]}})
     memory = RunMemory.for_planner(config, state, "android")
     try:
-        await LlamaIndexPlanner(llm).plan(ctx, memory)
+        await LlamaIndexPlanner(llm).plan(ctx, LlamaIndexPromptMemory(memory))
     finally:
         await memory.aclose()
     (system, memory_message, step), _ = llm._requests[0]
@@ -330,7 +335,7 @@ async def test_planner_request_renders_default_memory_order(insert_method):
         MobileConfig(memory={"insert_method": insert_method}), state, "android"
     )
     try:
-        await LlamaIndexPlanner(llm).plan(ctx, memory)
+        await LlamaIndexPlanner(llm).plan(ctx, LlamaIndexPromptMemory(memory))
     finally:
         await memory.aclose()
 
@@ -429,7 +434,7 @@ async def test_planner_sends_device_context_only_in_step():
     llm._calls = [("set_plan", {"subgoals": ["Read battery"]})]
     memory = RunMemory.for_planner(MobileConfig(), state, "android")
     try:
-        await LlamaIndexPlanner(llm).bind(None, None).plan(ctx, memory)
+        await LlamaIndexPlanner(llm).bind(None, None).plan(ctx, LlamaIndexPromptMemory(memory))
     finally:
         await memory.aclose()
     (system, memory_message, step), _ = llm._requests[0]

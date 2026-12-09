@@ -13,6 +13,8 @@ from llama_index.llms.openrouter import OpenRouter
 
 from mobilerun_agents.config.settings import get_agent_settings
 
+NativeToolAPI = Literal["responses", "chat_completions", "anthropic", "gemini"]
+
 
 # LlamaIndex retries the call; disable nested retries on its OpenAI client.
 class _Responses(OpenAIResponses):
@@ -52,7 +54,6 @@ class Capabilities:
 @dataclass(frozen=True)
 class ModelEntry:
     adapter: type[LLM]
-    env_var: str | None = None
     capabilities: Capabilities = Capabilities()
     kwargs: dict[str, object] = field(default_factory=dict)
     vision_default: bool = False
@@ -61,14 +62,13 @@ class ModelEntry:
 _settings = get_agent_settings()
 _responses = Capabilities(tool_call_format="responses")
 MODELS: dict[str, ModelEntry] = {
-    "openai": ModelEntry(_Responses, "OPENAI_API_KEY", _responses, vision_default=True),
+    "openai": ModelEntry(_Responses, _responses, vision_default=True),
     "anthropic": ModelEntry(
         Anthropic,
-        "ANTHROPIC_API_KEY",
         Capabilities(max_image_side=1568, image_token_limit=1568),
         vision_default=True,
     ),
-    "gemini": ModelEntry(GoogleGenAI, "GOOGLE_API_KEY", vision_default=True),
+    "gemini": ModelEntry(GoogleGenAI, vision_default=True),
     "ollama": ModelEntry(
         Ollama,
         kwargs={
@@ -76,11 +76,10 @@ MODELS: dict[str, ModelEntry] = {
             "context_window": _settings.MOBILERUN_OLLAMA_DEFAULT_CONTEXT_WINDOW,
         },
     ),
-    "openrouter": ModelEntry(_Router, "OPENROUTER_API_KEY"),
-    "openai_like": ModelEntry(_Chat, "OPENAI_LIKE_API_KEY", kwargs={"is_chat_model": True}),
+    "openrouter": ModelEntry(_Router),
+    "openai_like": ModelEntry(_Chat, kwargs={"is_chat_model": True}),
     "deepseek": ModelEntry(
         _DeepSeek,
-        "DEEPSEEK_API_KEY",
         Capabilities("chat_completions"),
         {
             "api_base": _settings.MOBILERUN_DEEPSEEK_BASE_URL,
@@ -90,17 +89,14 @@ MODELS: dict[str, ModelEntry] = {
     ),
     "minimax": ModelEntry(
         _Chat,
-        "MINIMAX_API_KEY",
         kwargs={"is_chat_model": True, "api_base": _settings.MOBILERUN_MINIMAX_BASE_URL_GLOBAL},
     ),
     "zai": ModelEntry(
         _Chat,
-        "ZAI_API_KEY",
         kwargs={"is_chat_model": True, "api_base": _settings.MOBILERUN_ZAI_BASE_URL},
     ),
     "grok": ModelEntry(
         _CompatibleResponses,
-        "XAI_API_KEY",
         _responses,
         {"api_base": _settings.MOBILERUN_GROK_BASE_URL},
     ),

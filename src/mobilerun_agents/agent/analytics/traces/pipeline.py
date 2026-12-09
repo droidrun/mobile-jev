@@ -7,7 +7,6 @@ from threading import Lock
 from types import TracebackType
 from typing import TYPE_CHECKING, ClassVar
 
-from mobilerun.config.env import secret_value
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 
@@ -78,8 +77,13 @@ class TracePipeline:
                 resource = Resource({"openinference.project.name": settings.PHOENIX_PROJECT_NAME})
         elif backend == "langfuse":
             secrets = get_agent_secrets()
-            key = config.langfuse_public_key or secret_value(secrets.LANGFUSE_PUBLIC_KEY)
-            secret = config.langfuse_secret_key or secret_value(secrets.LANGFUSE_SECRET_KEY)
+            public_key, secret_key = secrets.LANGFUSE_PUBLIC_KEY, secrets.LANGFUSE_SECRET_KEY
+            key = config.langfuse_public_key or (
+                public_key.get_secret_value() if public_key is not None else None
+            )
+            secret = config.langfuse_secret_key or (
+                secret_key.get_secret_value() if secret_key is not None else None
+            )
             if not key or not secret:
                 _log.warning("Langfuse credentials missing; skipping trace")
                 return None

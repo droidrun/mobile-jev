@@ -7,22 +7,16 @@ from typing import Any
 from uuid import uuid4
 
 from llama_index.core.base.llms.types import ChatMessage, ChatResponse, ImageBlock, TextBlock
-from llama_index.core.memory import Memory
-from llama_index.core.tools import ToolSelection
 from mobilerun_core import AsyncDevice
-from workflows import Context
 
-from mobilerun_agents.agent.action_selector.base import (
-    ActionSelector,
-    NativeToolAPI,
-    Selection,
-)
-from mobilerun_agents.agent.logs.memory import report_memory
-from mobilerun_agents.agent.memory import read_memory
+from mobilerun_agents.agent.action_selector.base import ActionSelector
+from mobilerun_agents.agent.models.selection import ChatTurn, SelectedCall, Selection
+from mobilerun_agents.agent.models.turn import PromptMemory, TurnContext
 from mobilerun_agents.agent.tools.atomic import is_native_tool
 from mobilerun_agents.agent.tools.helpers import coordinate_pairs, visual_tool_names
 from mobilerun_agents.agent.tools.helpers.elements import tap_eligible
 from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.utils.llama_index.messages import chat_messages
 from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.prompts import render_prompt
@@ -30,7 +24,7 @@ from mobilerun_agents.config.user_config import AgentConfig, Vision
 
 from .calls import InvalidResponse
 from .image import ModelImage
-from .models import Capabilities
+from .models import Capabilities, NativeToolAPI
 from .parsing import (
     ToolCallParseResult,
     ToolCallParseStatus,
@@ -63,7 +57,11 @@ class LLMSelector(ActionSelector):
         self._config = config
 
     async def select(
-        self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry
+        self,
+        ctx: TurnContext[AgentState],
+        device: AsyncDevice,
+        memory: PromptMemory[AgentState],
+        registry: ToolRegistry,
     ) -> Selection:
         state = await ctx.store.get_state()
         snapshot = state.current
@@ -174,12 +172,7 @@ class LLMSelector(ActionSelector):
         user = ChatMessage(role="user", content=text)
         if image.data:
             user.blocks.append(ImageBlock(image=image.data))
-        context = await read_memory(memory, ctx)
-        if self.vision == "off":
-            context = [
-                ChatMessage(role=message.role, content=message.content) for message in context
-            ]
-        report_memory(ctx, memory, context, selector="llm")
+        context = chat_messages(await memory.read(ctx, vision=self.vision != "off", selector="llm"))
         system_message = ChatMessage(role="system", content=system)
         if context and context[0].role == "system":
             # Native adapters expect a single textual system message. Prior-screen
@@ -212,7 +205,7 @@ class LLMSelector(ActionSelector):
         error = render_prompt(decision.invalid_arguments_prompt)
         if parsed.status is ToolCallParseStatus.MALFORMED or not parsed.calls:
             raise InvalidResponse(error)
-        calls: list[ToolSelection] = []
+        calls: list[SelectedCall] = []
         for call in parsed.calls:
             name = call.action.name
             member = by_name.get(name)
@@ -245,7 +238,7 @@ class LLMSelector(ActionSelector):
                 call_id = call.call_id or f"call_{uuid4().hex}"
                 if (
                     registry.validate(
-                        ToolSelection(
+                        SelectedCall(
                             tool_id=call_id, tool_name=name, tool_kwargs=dispatch_arguments
                         )
                     )
@@ -263,7 +256,7 @@ class LLMSelector(ActionSelector):
             except (KeyError, ValueError, TypeError):
                 raise InvalidResponse(error) from None
             calls.append(
-                ToolSelection(
+                SelectedCall(
                     tool_id=call_id,
                     tool_name=name,
                     tool_kwargs=arguments,
@@ -279,8 +272,7 @@ class LLMSelector(ActionSelector):
             or any(registry.is_sensitive_choice(call.tool_name) for call in calls)
         )
         # Replay calls as text: no provider-specific tool IDs, thinking blocks, or
-        # unmatched native calls. Persist a fresh user message, not the live image
-        # or one-turn verification feedback injected into context.
+        # unmatched native calls. Persist a fresh user message, not the live image.
         if sensitive:
             assistant = [call.tool_name for call in safe_calls]
         else:
@@ -292,12 +284,9 @@ class LLMSelector(ActionSelector):
         return Selection(
             calls=calls,
             thought=thought,
-            chat_turn=(
-                ChatMessage(
-                    role="user",
-                    content="***" if sensitive else registry.redactor.redact(text),
-                ),
-                ChatMessage(role="assistant", content="\n".join(assistant)),
+            chat_turn=ChatTurn(
+                user="***" if sensitive else registry.redactor.redact(text),
+                assistant="\n".join(assistant),
             ),
         )
 

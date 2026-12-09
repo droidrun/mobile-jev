@@ -10,8 +10,11 @@ from unittest.mock import AsyncMock
 
 from mobilerun_core import AsyncDevice
 
+from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
+
 if TYPE_CHECKING:
-    from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
+    from mobilerun_agents.agent.action_selector.base import ActionSelector
+    from mobilerun_agents.agent.models.selection import Selection
     from mobilerun_agents.agent.tools.registry import ToolRegistry
     from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
     from mobilerun_agents.agent.workflows.core.state import AgentState
@@ -58,4 +61,5 @@ class Turn:
         return self.state
 
     async def select(self, selector: ActionSelector) -> Selection:
-        return await selector.select(self.ctx, self.device, self.memory, self.registry)
+        prompt = LlamaIndexPromptMemory(self.memory)
+        return await selector.select(self.ctx, self.device, prompt, self.registry)

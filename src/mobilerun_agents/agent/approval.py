@@ -48,7 +48,7 @@ class IndexedTapApproval:
         """Grant access for one run; reject another grant until it exits."""
         if self._scope is not None:
             raise RuntimeError("Indexed tap approval is already armed")
-        if not device.supports("tap_element") or not device.state_provider.tree_supported:
+        if not device.supports("tap_element"):
             yield
             return
         self._scope = device.observation_device_id

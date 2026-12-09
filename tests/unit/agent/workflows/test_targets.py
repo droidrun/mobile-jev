@@ -36,6 +36,10 @@ from tests.unit.screen_fixtures import projected_element, screen_view
         ({"className": "EditText", "details": {"hint": "ZIP"}}, 'EditText "ZIP"'),
         ({"type": "XCUIElementTypeTextField", "placeholder": "Email"}, 'TextField "Email"'),
         (
+            {"className": "AutoCompleteTextView", "resourceId": "search"},
+            'AutoCompleteTextView "search"',
+        ),
+        (
             {"className": "View", "isEditable": True, "label": "private", "resourceId": "field"},
             'View "field"',
         ),

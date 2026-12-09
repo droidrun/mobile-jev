@@ -1,8 +1,9 @@
 import inspect
-
-from llama_index.core.tools import ToolSelection
+from typing import get_type_hints
 
 from mobilerun_agents.agent.action_selector import base
+from mobilerun_agents.agent.models.selection import SelectedCall, Selection
+from mobilerun_agents.agent.planner import Planner
 
 
 def test_selector_accepts_context_device_memory_and_registry():
@@ -14,5 +15,12 @@ def test_selector_accepts_context_device_memory_and_registry():
         "registry",
     )
     assert not hasattr(base.ActionSelector, "bind")
-    call = ToolSelection(tool_id="1", tool_name="wait", tool_kwargs={})
-    assert base.Selection(calls=[call]).calls == [call]
+    call = SelectedCall(tool_id="1", tool_name="wait", tool_kwargs={})
+    assert Selection(calls=[call]).calls == [call]
+
+
+def test_selector_and_planner_accept_package_owned_turn_inputs():
+    for method in (base.ActionSelector.select, Planner.plan):
+        hints = get_type_hints(method)
+        assert hints["ctx"].__origin__.__module__.startswith("mobilerun_agents.")
+        assert hints["memory"].__origin__.__module__.startswith("mobilerun_agents.")

@@ -1415,19 +1415,17 @@ wheels = [
 [[package]]
 name = "mobilerun"
 version = "0.9.0"
-source = { directory = "../mobilerun" }
+source = { git = "https://github.com/Cyro292/mobilerun.git?branch=feat%2Fmobilerun-base-rework#d4ae6a35dcf7c5466acc980c45f9ec0090817053" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
-    { name = "async-adbutils" },
     { name = "certifi" },
     { name = "click" },
     { name = "filelock" },
     { name = "httpx" },
     { name = "inquirerpy" },
     { name = "jinja2" },
-    { name = "mobilerun-core" },
-    { name = "mobilerun-core-local", extra = ["cloud"] },
+    { name = "mobilerun-core", extra = ["local"] },
     { name = "mobilerun-sdk" },
     { name = "pillow" },
     { name = "platformdirs" },
@@ -1440,51 +1438,6 @@ dependencies = [
     { name = "tomlkit" },
     { name = "typing-extensions" },
     { name = "urllib3" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiofiles", specifier = ">=25.1.0" },
-    { name = "anyio", specifier = ">=4.14.2" },
-    { name = "async-adbutils" },
-    { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.8.6" },
-    { name = "black", marker = "extra == 'dev'", specifier = "==26.10.1" },
-    { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "click", specifier = ">=8.1" },
-    { name = "filelock", specifier = ">=4.2.1" },
-    { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.27" },
-    { name = "httpx", specifier = ">=0.27.0" },
-    { name = "inquirerpy", specifier = ">=0.3.4" },
-    { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "jsonschema", marker = "extra == 'sandbox'", specifier = ">=4,<5" },
-    { name = "mobilerun-core", specifier = ">=1.12.1,<2" },
-    { name = "mobilerun-core-local", extras = ["cloud"], specifier = ">=0.7.3" },
-    { name = "mobilerun-functions", extras = ["device"], marker = "extra == 'sandbox'", specifier = "==0.1.0" },
-    { name = "mobilerun-sdk", specifier = ">=6.3.1,<7" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "pillow", specifier = ">=13.0.0" },
-    { name = "platformdirs", specifier = ">=4" },
-    { name = "prompt-toolkit", specifier = ">=3" },
-    { name = "pydantic", specifier = ">=2.11.10" },
-    { name = "pydantic-settings", specifier = ">=2.16.0,<3" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "requests", specifier = ">=2.0" },
-    { name = "rich", specifier = ">=14.1.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.13.0" },
-    { name = "safety", marker = "extra == 'dev'", specifier = ">=3.2.11" },
-    { name = "tomlkit", specifier = ">=0.13,<1" },
-    { name = "typing-extensions", specifier = ">=4" },
-    { name = "urllib3", specifier = ">=2.8.0" },
-]
-provides-extras = ["sandbox", "dev"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "bandit", specifier = ">=1.8.6" },
-    { name = "pytest", specifier = ">=8.0.0" },
-    { name = "ruff", specifier = ">=0.13.0" },
-    { name = "safety", specifier = ">=3.2.11" },
 ]
 
 [[package]]
@@ -1507,6 +1460,8 @@ dependencies = [
     { name = "llama-index-llms-openrouter" },
     { name = "llama-index-workflows" },
     { name = "mobilerun" },
+    { name = "mobilerun-core" },
+    { name = "mobilerun-sdk" },
     { name = "openai" },
     { name = "openinference-instrumentation" },
     { name = "openinference-instrumentation-llama-index" },
@@ -1538,23 +1493,25 @@ langfuse = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=0.67.0,<2" },
-    { name = "black", marker = "extra == 'dev'", specifier = "==26.10.1" },
+    { name = "black", marker = "extra == 'dev'", specifier = ">=26.10.1" },
     { name = "click", specifier = ">=8.1" },
     { name = "filelock", specifier = ">=4.2.1" },
     { name = "google-genai", specifier = ">=2.34.0" },
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.27" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "langfuse", marker = "extra == 'langfuse'", specifier = "==4.15.1" },
-    { name = "llama-index-core", specifier = ">=0.14.26,<0.15" },
-    { name = "llama-index-llms-anthropic", specifier = ">=0.13.0,<0.14" },
-    { name = "llama-index-llms-google-genai", specifier = ">=0.12.0,<0.13" },
-    { name = "llama-index-llms-ollama", specifier = ">=0.12.0,<0.13" },
-    { name = "llama-index-llms-openai", specifier = ">=0.9.0,<0.10" },
-    { name = "llama-index-llms-openai-like", specifier = ">=0.9.0,<0.10" },
-    { name = "llama-index-llms-openrouter", specifier = ">=0.7.0,<0.8" },
-    { name = "llama-index-workflows", specifier = ">=2.16.0,<3.0.0" },
-    { name = "mobilerun", directory = "../mobilerun" },
+    { name = "langfuse", marker = "extra == 'langfuse'", specifier = ">=4.15.1" },
+    { name = "llama-index-core", specifier = ">=0.14.26" },
+    { name = "llama-index-llms-anthropic", specifier = ">=0.13.0" },
+    { name = "llama-index-llms-google-genai", specifier = ">=0.12.0" },
+    { name = "llama-index-llms-ollama", specifier = ">=0.12.0" },
+    { name = "llama-index-llms-openai", specifier = ">=0.9.0" },
+    { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
+    { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
+    { name = "llama-index-workflows", specifier = ">=2.16.0" },
+    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?branch=feat%2Fmobilerun-base-rework" },
+    { name = "mobilerun-core", git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" },
+    { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
     { name = "openai", specifier = ">=2.0.0" },
     { name = "openinference-instrumentation", specifier = ">=0.1.83" },
@@ -1564,27 +1521,29 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "posthog", specifier = ">=6.7.6" },
     { name = "pydantic", specifier = ">=2.11.10" },
-    { name = "pydantic-settings", specifier = ">=2.16.0,<3" },
+    { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3.1" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=14.1.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.13.0" },
-    { name = "typesafe-sdk", specifier = ">=0.7.5,<0.8.0" },
+    { name = "typesafe-sdk", specifier = ">=0.7.5" },
     { name = "typing-extensions", specifier = ">=4.12" },
 ]
 provides-extras = ["langfuse", "dev"]
 
 [[package]]
 name = "mobilerun-core"
-version = "1.12.1"
-source = { registry = "https://pypi.org/simple" }
+version = "2.0.0"
+source = { git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131#c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" }
 dependencies = [
     { name = "mobilerun-sdk" },
+    { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b3/69/4f75c7d2138bfd9aeaa57144e48c25947b804cc41e8171f4e9d8fbfb5119/mobilerun_core-1.12.1.tar.gz", hash = "sha256:77fb2faf34678ee768533faeb243a7fdb717e6bd974b61550e315dd6cab13506", size = 185329, upload-time = "2026-11-27T12:47:05.659Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/91/8f59cfe3b4eb032c9c51ab4e4f9616fa2b27eda9b731d6e877fb160caa2a/mobilerun_core-1.12.1-py3-none-any.whl", hash = "sha256:503a4d8fcd206c49525b5584f49954e5e6445a8371c9b641547d47decabdd42f", size = 94980, upload-time = "2026-11-27T12:47:04.208Z" },
+
+[package.optional-dependencies]
+local = [
+    { name = "mobilerun-core-local" },
 ]
 
 [[package]]
@@ -1600,11 +1559,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/20/f3/ff1b8502aa9d0eb9ee11dc82e57980fe2a93e86f24cf4e8b6c6cc03fe3cc/mobilerun_core_local-0.7.3.tar.gz", hash = "sha256:35afb599cbc476df9cd3e39cfbe20e18cd4c060838e24bd47ba3b1807b59b254", size = 88644, upload-time = "2026-11-27T11:59:46.83Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c6/26/79074c5363ab6400941ea51e3e67872fb8dc35eeb8bb270a9e4d8c7cf3df/mobilerun_core_local-0.7.3-py3-none-any.whl", hash = "sha256:b2a5931ea8fe65feee5b63b5e91e47ead867f816d8ecedca64cdbdb726a31cad", size = 64765, upload-time = "2026-11-27T11:59:45.638Z" },
-]
-
-[package.optional-dependencies]
-cloud = [
-    { name = "mobilerun-sdk" },
 ]
 
 [[package]]

@@ -11,7 +11,6 @@
 - `planning.py` — observe, plan the next subgoal or finish, and execute a child `AgentWorkflow`. The event stream reports planner observations and each subgoal as it starts and finishes.
 - `resources.py` — nonserializable run resources.
 - `core/` — shared state and result models.
-- [`utils/`](utils/README.md) — workflow helpers, including one-turn verification feedback.
 
 **Examples:** `await AgentOperator().do(device, goal)` runs the observation/action loop on the exact core `AsyncDevice` supplied by the caller.
 
@@ -27,7 +26,7 @@ The operator resolves the step budget from `do(max_steps=...)` or `config.agent.
 
 `StepSnapshot` is the data-only projection of the live framework screen. After sensitive input, it keeps indices and geometry usable in the running session but masks UI content and omits that geometry from serialized evidence. `ActionRecord` holds the model-visible call and its `before` snapshot for memory and guards. `Acted.step_ids` links each tool to the framework records produced by that call, including inherited child tasks but not unrelated concurrent tasks. A call can link to zero or more rows, and planner offsets never change those links. Macros are built from the action journal, not workflow state.
 
-Observations and bookkeeping reads do not enter the journal. SMS and mailbox verification results are shown to the next selector only; they are not stored in action history. Typing a known code records a masked literal, not a replayable secret.
+Observations and bookkeeping reads do not enter the journal. For direct cloud mailbox and phone tool calls, the framework masks verification codes in ordinary action feedback. The add-on passes those codes to the next selection only, not to history or diagnostics.
 
 Model and verification images stay in run-local memory, outside workflow state and traces. Only a framework `ScreenRecording` writes screen files; its PNGs are unredacted, including on sensitive screens. `ActionRecording` is the default. To use a caller-owned recording, enter it first and pass it as `recorder=` to the operator. It must use the same exact device; the operator does not install a second pair of hooks or finish the caller's recording. Use `record=False` or a surrounding `recording_scope(enabled=False)` to suppress recording, including on an explicitly borrowed recorder. Sensitive values and taint last for the session, not for the device handle's lifetime.
 

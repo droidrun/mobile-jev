@@ -8,9 +8,9 @@ from contextvars import ContextVar
 
 from llama_index.core.llms import ChatMessage, TextBlock
 from llama_index.core.memory import Memory
-from workflows import Context
 
 from mobilerun_agents.agent.events import Detail
+from mobilerun_agents.agent.models.turn import TurnContext
 from mobilerun_agents.agent.workflows.core.state import AgentState, PlanningState
 
 _log = logging.getLogger("mobilerun_agents.agent.logs.console")
@@ -39,7 +39,7 @@ def _count(value: int) -> str:
 
 
 def report_memory(
-    ctx: Context[AgentState] | Context[PlanningState],
+    ctx: TurnContext[AgentState | PlanningState],
     memory: Memory,
     messages: list[ChatMessage],
     selector: str = "jev",

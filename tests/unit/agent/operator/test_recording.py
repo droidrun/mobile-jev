@@ -236,14 +236,16 @@ async def test_typed_output_is_serialized_only_after_masking_borrowed_values(tmp
     class Answer(BaseModel):
         values: dict[str, str]
 
-    code = "529184"
+    secret = "fixture-password"
 
     class SyntheticWorkflow(Workflow):
         @step
         async def start(self, ctx: Context, ev: StartEvent) -> StopEvent:
             outcome = Outcome(
-                status=TerminalStatus(success=True, reason="complete", message=f"Code {code}"),
-                output={"values": {code: code}},
+                status=TerminalStatus(
+                    success=True, reason="complete", message=f"Password {secret}"
+                ),
+                output={"values": {secret: secret}},
             )
             ctx.write_event_to_stream(Finished(steps=1))
             return StopEvent(result=outcome)
@@ -252,12 +254,12 @@ async def test_typed_output_is_serialized_only_after_masking_borrowed_values(tmp
     config = MobileConfig()
     config.analytics.enabled = config.tracing.enabled = False
     async with ActionRecording(phone, runs_dir=tmp_path) as recorder:
-        recorder.redactor.remember_codes(code)
+        recorder.redactor.remember_sensitive(secret)
         result = await execute_workflow(
             SyntheticWorkflow,
             config,
             phone,
-            "Read code",
+            "Read credential",
             (),
             Answer,
             1,
@@ -265,9 +267,9 @@ async def test_typed_output_is_serialized_only_after_masking_borrowed_values(tmp
             lambda: RunMemory.for_executor(config, "android"),
             recorder=recorder,
         )
-    assert result.success and result.answer == "Code ***"
+    assert result.success and result.answer == "Password ***"
     assert result.output == Answer(values={"***": "***"})
-    assert code not in result.model_dump_json()
+    assert secret not in result.model_dump_json()
 
 
 @pytest.mark.parametrize("initial_env", [None, "true", "false"])

@@ -4,7 +4,6 @@ from collections.abc import Mapping, Sequence
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Literal, Union, cast, get_args, get_origin
 
-from mobilerun.errors.base import is_value_safe
 from mobilerun_core import StaleElement, UnsupportedOperation
 from pydantic import (
     AliasChoices,
@@ -171,5 +170,4 @@ def tool_error_summary(error: Exception, schema: type[BaseModel] | None = None) 
                 lines.append(f"{location}: {message}")
             return "\n".join(lines)
         case _:
-            name = type(error).__name__
-            return f"{name}: {error}" if is_value_safe(error) else name
+            return type(error).__name__

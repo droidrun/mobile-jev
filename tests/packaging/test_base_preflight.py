@@ -1,4 +1,5 @@
 import importlib.util
+from importlib import import_module
 from inspect import signature
 from pathlib import Path
 from types import ModuleType
@@ -53,7 +54,7 @@ def test_preflight_reports_missing_exports_even_when_module_exists(preflight, ca
 
 
 def test_adapter_accepts_single_tool_request_options():
-    module = pytest.importorskip("llama_index.core.llms.function_calling")
+    module = import_module("llama_index.core.llms.function_calling")
     options = {"chat_history": [], "allow_parallel_tool_calls": False, "tool_required": True}
     prepare = signature(module.FunctionCallingLLM._prepare_chat_with_tools_compat)
     assert options.keys() <= prepare.parameters.keys()
@@ -61,7 +62,7 @@ def test_adapter_accepts_single_tool_request_options():
 
 
 def test_memory_estimator_accepts_message_input():
-    module = pytest.importorskip("llama_index.core.memory")
+    module = import_module("llama_index.core.memory")
     signature(module.Memory._estimate_token_count).bind(object(), [])
 
 
@@ -75,5 +76,5 @@ def test_memory_estimator_accepts_message_input():
     ],
 )
 def test_openai_adapter_accepts_async_credential_selector(module_name, class_name):
-    adapter = getattr(pytest.importorskip(module_name), class_name)
+    adapter = getattr(import_module(module_name), class_name)
     signature(adapter._get_credential_kwargs).bind(object(), True)

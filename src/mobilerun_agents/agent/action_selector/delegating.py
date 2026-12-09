@@ -1,15 +1,15 @@
 """Own the explicit handoff option and route retries for that step."""
 
-from llama_index.core.memory import Memory
 from mobilerun_core import Action, AsyncDevice
-from workflows import Context
 
+from mobilerun_agents.agent.models.selection import Selection
+from mobilerun_agents.agent.models.turn import PromptMemory, TurnContext
 from mobilerun_agents.agent.tools.atomic import AtomicTool
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.prompts import render_prompt
 
-from .base import ActionSelector, Selection
+from .base import ActionSelector
 from .decision_model.base import DecisionSelector
 from .llm.calls import InvalidResponse
 
@@ -33,7 +33,11 @@ class DelegatingSelector(ActionSelector):
         )
 
     async def select(
-        self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry
+        self,
+        ctx: TurnContext[AgentState],
+        device: AsyncDevice,
+        memory: PromptMemory[AgentState],
+        registry: ToolRegistry,
     ) -> Selection:
         state = await ctx.store.get_state()
         if state.current is None:
@@ -65,9 +69,9 @@ class DelegatingSelector(ActionSelector):
 
     async def _select_delegate(
         self,
-        ctx: Context[AgentState],
+        ctx: TurnContext[AgentState],
         device: AsyncDevice,
-        memory: Memory,
+        memory: PromptMemory[AgentState],
         registry: ToolRegistry,
     ) -> Selection:
         selection = await self.delegate.select(ctx, device, memory, registry)

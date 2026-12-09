@@ -1,6 +1,5 @@
 """Construct role-local LLMs; no global LlamaIndex settings or client cache."""
 
-import os
 from dataclasses import replace
 from typing import Any
 
@@ -14,7 +13,7 @@ from llama_index.llms.openai import OpenAI
 from llama_index.llms.openai.responses import OpenAIResponses
 from pydantic import PositiveFloat, TypeAdapter
 
-from mobilerun_agents.agent.auth import resolve
+from mobilerun_agents.agent.auth import key_variables, resolve
 from mobilerun_agents.errors import UnknownModel
 
 from .models import MODELS as MODELS
@@ -76,8 +75,8 @@ async def build_llm(
 ) -> LLM:
     entry = MODELS[provider]
     kwargs: dict[str, Any] = {**entry.kwargs, **options, "model": model}
-    if entry.env_var is not None:
-        credential = await resolve(provider, api_key or os.environ.get(entry.env_var))
+    if key_variables(provider):
+        credential = await resolve(provider, api_key)
         kwargs["api_key"] = credential.api_key
 
     if provider == "gemini":

@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from mobilerun.models.screen import ProjectedElement, ScreenView
 
+from mobilerun_agents.agent.workflows.core.utils.targets.elements import is_text_field
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import DecisionConfig
 
@@ -22,19 +23,7 @@ def _kind(element: ProjectedElement) -> str:
         return "checkbox"
     if "radiobutton" in short:
         return "radio_button"
-    if (
-        element.editable is True
-        or "edittext" in short
-        or short
-        in {
-            "textfield",
-            "securetextfield",
-            "searchfield",
-            "searchview",
-            "autocompletetextview",
-        }
-        or (short == "textview" and (element.legacy_ios or element.class_name.startswith("XCUI")))
-    ):
+    if is_text_field(element):
         return "text_field"
     if "button" in short:
         return "button"

@@ -15,11 +15,11 @@ from mobilerun.core.extensions import (
     function,
     tool_dispatch_guard,
 )
+from mobilerun.core.mailbox import Mailbox
 from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.macro import MacroPlayer, build_macro, load_macro
-from mobilerun.models import SmsMessage
 from pydantic import (
     AfterValidator,
     AliasChoices,
@@ -36,7 +36,7 @@ from pydantic_core import PydanticCustomError, SchemaValidator, core_schema
 
 from mobilerun_agents.agent.tools.declarations.decorator import tool
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
-from mobilerun_agents.agent.tools.models.results import ActionResult, Completion
+from mobilerun_agents.agent.tools.models.results import ActionResult
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen
 from mobilerun_agents.config.user_config import ToolsConfig
@@ -57,7 +57,7 @@ class Bench(Extension):
         return text
 
 
-class Inbox(Extension):
+class Inbox(Mailbox):
     default_name = "email"
 
     @property
@@ -227,23 +227,15 @@ def test_excluded_alias_cannot_hide_a_collision():
 
 
 @pytest.mark.anyio
-async def test_vault_binding_checks_device_handle_not_id():
-    left = FakeDriver(device_id="shared-id")
-    right = FakeDriver(device_id="shared-id")
+async def test_bound_vault_types_on_its_device_handle():
+    driver = FakeDriver()
     data = {"work": "fixture-credential-value"}
-    async with fake_device(driver=left) as phone, fake_device(driver=right) as other:
-        assert phone is not other and phone.device_id == other.device_id
-        with pytest.raises(ValueError, match="different device") as error:
-            registry(phone, DictCredentials(data, device=other))
-        assert "shared-id" not in str(error.value)
-        assert left.calls == right.calls == []
-
+    async with fake_device(driver=driver) as phone:
         tools = registry(phone, DictCredentials(data, device=phone))
         assert (
             await execute_tool(Turn(device=phone, registry=tools), "vault__type_secret_work")
         ).success
-        assert [name for name, *_ in left.calls].count("input_text") == 1
-        assert right.calls == []
+        assert [name for name, *_ in driver.calls].count("input_text") == 1
 
 
 @pytest.mark.anyio
@@ -485,43 +477,14 @@ async def test_opaque_and_sensitive_atomics_are_audited_but_not_published(tmp_pa
     assert [step.action.arguments["name"] for step in steps] == ["bench.ping"]
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("declaration", ["default", "renamed", "shadowed"])
-async def test_verification_code_is_delivered_only_once_and_masks_generic_results(
-    tmp_path, monkeypatch, declaration
-):
-    class RenamedInbox(Inbox):
-        @function(name="fetch_pin")
-        async def wait_for_code(self) -> str:
-            """Return a synthetic code."""
-            return "482913"
-
-    async with fake_device() as phone, ActionRecording(phone, runs_dir=tmp_path) as rec:
-        renamed = declaration != "default"
-        inbox = (RenamedInbox if renamed else Inbox)(name="recovery")
-        if declaration == "shadowed":
-            monkeypatch.setattr(inbox, "wait_for_code", None)
-        tools = registry(phone, inbox, Bench(), recorder=rec)
-        turn = Turn(device=phone, registry=tools)
-        name = "recovery__fetch_pin" if renamed else "recovery__wait_for_code"
-        read = await execute_tool(turn, name)
-        assert read.success and "482913" not in read.summary
-        [feedback] = tools.take_verification_feedback()
-        assert "482913" in feedback
-        assert tools.take_verification_feedback() == []
-        echo = await execute_tool(turn, "bench__ping", text="482 913")
-        assert "482" not in echo.summary
-        done = await execute_tool(turn, "complete", success=True, message="482913")
-        assert done == Completion(True, "***", None)
-    assert "482913" not in (rec.run_dir / "steps.jsonl").read_text()
-
-
-@pytest.mark.parametrize("base", [Extension, PhoneNumber], ids=["structural", "nominal"])
-def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch, base):
-    class Number(base):
+def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch):
+    class Number(PhoneNumber):
         phone_number = None
+        id = "fixture-number"
+        device_id = None
 
-        async def messages(self, *, after: datetime | None = None) -> list[SmsMessage]:
+        @function
+        async def messages(self, *, after: datetime | None = None) -> list[str]:
             return []
 
         async def wait_for_code(
@@ -530,12 +493,26 @@ def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch, base):
             return "482913"
 
         @function(name="deliver")
-        async def send(self, to: str, text: str) -> SmsMessage:
+        async def send(self, to: str, text: str) -> None:
             pytest.fail("Sending must not reach the service")
 
     number = Number(name="sms")
     monkeypatch.setattr(number, "send", None)
-    assert "sms__deliver" not in registry(fake_device(), number).by_name
+    tools = registry(fake_device(), number)
+    assert "sms__deliver" not in tools.by_name
+    assert "sms__messages" in tools.by_name
+
+
+def test_custom_vault_operation_is_sensitive_without_a_reserved_name():
+    class Vault(DictCredentials):
+        @function
+        async def enter_pin(self) -> None:
+            await self.type_secret("pin")
+
+    phone = fake_device()
+    tools = registry(phone, Vault({"pin": "fixture-pin"}, device=phone))
+    assert tools.is_sensitive_choice("vault__enter_pin")
+    assert not tools.is_sensitive_choice("vault__list")
 
 
 @pytest.mark.anyio
@@ -545,59 +522,31 @@ async def test_mailbox_public_send_name_stays_blocked():
         async def deliver(self) -> None:
             pytest.fail("Sending must not reach the service")
 
+    outbox = Outbox()
+
+    class Relay(Bench):
         @function
         async def forward(self) -> None:
-            await self.deliver()
+            await outbox.deliver()
 
     async with fake_device() as phone:
-        tools = registry(phone, Outbox())
+        tools = registry(phone, outbox, Relay())
         assert "email__send" not in tools.by_name
         assert not (
-            await execute_tool(Turn(device=phone, registry=tools), "email__forward")
+            await execute_tool(Turn(device=phone, registry=tools), "bench__forward")
         ).success
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "descriptor", [None, staticmethod, classmethod], ids=["plain", "static", "class"]
-)
-async def test_mailbox_public_messages_name_redacts_result(descriptor):
-    class History(Inbox):
-        @function(name="messages")
-        async def fetch(self) -> list[str]:
-            return ["Verification code: 482913"]
-
-        @function
-        async def forward(self) -> list[str]:
-            return await self.fetch()
-
-    if descriptor is not None:
-
-        async def wait_for_code(*args) -> str:
-            return "482913"
-
-        History.wait_for_code = descriptor(wait_for_code)
-
-    async with fake_device() as phone:
-        tools = registry(phone, History())
-        turn = Turn(device=phone, registry=tools)
-        assert tools.is_sensitive_choice("email__messages")
-        assert not (await execute_tool(turn, "email__forward")).success
-        result = await execute_tool(turn, "email__messages")
-        assert result.success and "482913" not in result.summary
-        assert tools.take_verification_feedback() == ["Verification codes: 482913"]
-
-
-def test_redacted_selection_masks_registered_code_in_tool_id_without_changing_original():
+def test_redacted_selection_masks_registered_secret_in_tool_id_without_changing_original():
     tools = registry(fake_device(), Bench())
-    code = "482913"
-    tools.redactor.remember_codes(code)
+    secret = "fixture-password"
+    tools.redactor.remember_sensitive(secret)
     chosen = ToolSelection(
-        tool_id=f"id-{code}-end", tool_name="bench__ping", tool_kwargs={"text": "ready"}
+        tool_id=f"id-{secret}-end", tool_name="bench__ping", tool_kwargs={"text": "ready"}
     )
     [safe], _ = tools.redact_selection([chosen], None)
     assert safe.tool_id == "id-***-end"
-    assert chosen.tool_id == f"id-{code}-end"
+    assert chosen.tool_id == f"id-{secret}-end"
 
 
 @pytest.mark.anyio
@@ -632,36 +581,70 @@ async def test_bad_args_never_write_a_row_and_nested_dispatch_is_guarded(tmp_pat
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("send_name", ["send", "deliver"])
-async def test_nested_verification_reads_and_sends_are_not_available(send_name):
+@pytest.mark.parametrize("send_name", ["send", "deliver", "messages"])
+async def test_mailbox_reads_are_available_but_send_stays_blocked(send_name):
     class Recovery(Inbox):
         @function(name="fetch_pin")
         async def wait_for_code(self) -> str:
             """Simulate a verification read."""
-            pytest.fail("Nested verification must not reach the service")
+            return "482913"
+
+        @function
+        async def status(self) -> str:
+            """Report availability."""
+            return "ready"
 
         @function(name=send_name)
         async def send(self) -> None:
-            """Simulate a billable dispatch."""
+            """Simulate an outbound dispatch."""
             pytest.fail("Sending must not reach the service")
 
+    recovery = Recovery(name="recovery")
+
+    class Relay(Bench):
         @function
         async def attempt(self) -> str:
-            """Attempt a forbidden nested verification read."""
-            return await self.wait_for_code()
+            """Read a code through another tool."""
+            return await recovery.wait_for_code()
 
         @function
         async def outbound(self) -> None:
             """Attempt a forbidden nested send."""
-            await self.send()
+            await recovery.send()
 
     async with fake_device() as phone:
-        tools = registry(phone, Recovery(name="recovery"))
+        tools = registry(phone, recovery, Relay())
         turn = Turn(device=phone, registry=tools)
         assert f"recovery__{send_name}" not in tools.by_name
-        assert not (await execute_tool(turn, "recovery__attempt")).success
-        assert not (await execute_tool(turn, "recovery__outbound")).success
-        assert tools.take_verification_feedback() == []
+        for name in ("recovery__fetch_pin", "bench__attempt"):
+            read = await execute_tool(turn, name)
+            assert read.success and "482913" in read.summary
+        assert (await execute_tool(turn, "recovery__status")).success
+        assert not (await execute_tool(turn, "bench__outbound")).success
+
+
+@pytest.mark.anyio
+async def test_nested_send_cannot_call_an_overridden_base_alias():
+    sent = []
+
+    class BaseInbox(Inbox):
+        @function(name="base_delivery")
+        async def send(self) -> None:
+            sent.append(True)
+
+    class CustomInbox(BaseInbox):
+        @function(name="delivery")
+        async def send(self) -> None:
+            await super().send()
+
+        @function
+        async def forward(self) -> None:
+            await super().send()
+
+    async with fake_device() as phone:
+        tools = registry(phone, CustomInbox())
+        result = await execute_tool(Turn(device=phone, registry=tools), "email__forward")
+        assert not result.success and not sent
 
 
 @pytest.mark.anyio

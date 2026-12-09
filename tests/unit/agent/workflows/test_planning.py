@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 import pytest
 from llama_index.core.base.llms.types import ImageBlock
 from llama_index.core.memory import Memory
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.runs import ActionRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
@@ -15,12 +14,13 @@ from workflows import Context
 from workflows.context.serializers import JsonSerializer
 from workflows.errors import WorkflowCancelledByUser
 
-from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
+from mobilerun_agents.agent.action_selector import ActionSelector, Selection
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Subgoal
 from mobilerun_agents.agent.logs.console import ConsoleLog
 from mobilerun_agents.agent.logs.memory import MemoryDetail
 from mobilerun_agents.agent.memory.blocks.last_subgoal import LastSubgoalBlock
 from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.planner import Finish, Plan, Planner
 from mobilerun_agents.agent.tools.declarations.decorator import tool
 from mobilerun_agents.agent.tools.registry import ToolRegistry
@@ -55,7 +55,7 @@ class FakeSelector(ActionSelector):
 
     async def select(self, ctx, device, memory, registry):
         self.goals.append((await ctx.store.get_state()).goal)
-        self.memories.append(memory)
+        self.memories.append(memory._source)
         return Selection(calls=[next(self.calls)], thought="Blocked: Sign-in dialog hides prices.")
 
 
@@ -64,7 +64,7 @@ class Output(BaseModel):
 
 
 def complete(message="done", success=True):
-    return ToolSelection(
+    return SelectedCall(
         tool_id="complete",
         tool_name="complete",
         tool_kwargs={"success": success, "message": message},
@@ -366,7 +366,7 @@ async def test_planner_reconsiders_each_subgoal_and_saves_one_ordered_action_his
 async def test_planner_offsets_child_action_numbers_but_not_device_links(
     make_workflow, phone, tmp_path
 ):
-    wait = ToolSelection(tool_id="wait", tool_name="wait", tool_kwargs={})
+    wait = SelectedCall(tool_id="wait", tool_name="wait", tool_kwargs={})
     planner = FakePlanner(Plan(("first",)), Plan(("second",)), Finish(True, "done", None))
     selector = FakeSelector(wait, complete(), wait, complete())
     async with ActionRecording(phone, runs_dir=tmp_path / "runs") as recorder:
@@ -472,7 +472,7 @@ async def test_vision_planner_reads_full_ui_after_child_completes_without_messag
     )
     full_ui = "Requested price: £42.00"
     provider = use_observations(phone, [("shop", "Old screen")] * 3 + [("shop", full_ui)])
-    tick = ToolSelection(tool_id="tick", tool_name="tick", tool_kwargs={})
+    tick = SelectedCall(tool_id="tick", tool_name="tick", tool_kwargs={})
     llm = Replies()
     llm._calls = [
         ("set_plan", {"subgoals": ["Read the price"]}),
@@ -560,7 +560,7 @@ async def test_planner_keeps_findings_when_switching_between_price_screens(make_
 async def test_child_budget_allows_replan_but_total_budget_prevents_another_child(make_workflow):
     planner = FakePlanner(Plan(("First",)), Plan(("Second",)), Plan(("Never starts",)))
     selector = FakeSelector(
-        ToolSelection(tool_id="tick", tool_name="tick", tool_kwargs={}), complete()
+        SelectedCall(tool_id="tick", tool_name="tick", tool_kwargs={}), complete()
     )
     config = AgentConfig(planning={"subgoal_steps": 1})
     flow = await make_workflow(planner, selector, config=config)
@@ -583,7 +583,7 @@ async def test_child_cannot_consume_the_planners_final_step(make_workflow):
         ("set_plan", {"subgoals": ["Only child"]}),
         ("complete", {"success": False, "message": "The sign-in dialog blocked the price."}),
     ]
-    tick = ToolSelection(tool_id="tick", tool_name="tick", tool_kwargs={})
+    tick = SelectedCall(tool_id="tick", tool_name="tick", tool_kwargs={})
     selector = FakeSelector(tick, tick)
     flow = await make_workflow(
         LlamaIndexPlanner(llm), selector, config=AgentConfig(planning={"subgoal_steps": 10})
@@ -761,7 +761,7 @@ async def test_parent_cancellation_stops_child_without_writing_image(make_workfl
 @pytest.mark.anyio
 @pytest.mark.parametrize("batch", ["parallel", "sequential", "complete_only"])
 async def test_planner_refreshes_after_each_kind_of_terminal_batch(make_workflow, phone, batch):
-    tick = ToolSelection(tool_id="tick", tool_name="tick", tool_kwargs={})
+    tick = SelectedCall(tool_id="tick", tool_name="tick", tool_kwargs={})
     completion = complete("")
     turns = iter(
         {
@@ -855,7 +855,7 @@ async def test_planning_closes_each_child_memory(make_workflow, monkeypatch, cap
 
     class Selector(ActionSelector):
         async def select(self, ctx, device, memory, registry):
-            used.append(memory)
+            used.append(memory._source)
             started.set()
             try:
                 if exit_kind == "failure":
@@ -864,7 +864,7 @@ async def test_planning_closes_each_child_memory(make_workflow, monkeypatch, cap
                     await asyncio.Future()
                 return Selection(calls=[complete()])
             finally:
-                stopped.append(memory)
+                stopped.append(memory._source)
 
     monkeypatch.setattr(RunMemory, "aclose", close)
     planner = FakePlanner(Plan(("First",)), Plan(("Second",)), Finish(True, "done"))

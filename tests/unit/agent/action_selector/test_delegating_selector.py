@@ -1,11 +1,11 @@
 import pytest
-from llama_index.core.tools import ToolSelection
 from mobilerun.models.screen import ScreenView
 from pydantic import BaseModel
 
 from mobilerun_agents.agent.action_selector import ActionSelector, DelegatingSelector, Selection
 from mobilerun_agents.agent.action_selector.decision_model.base import Decision, DecisionSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.operators import AgentOperator
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
@@ -24,7 +24,7 @@ def _turn(goal="Test"):
 
 
 def pick(name, **args):
-    return ToolSelection(tool_id=name, tool_name=name, tool_kwargs=args)
+    return SelectedCall(tool_id=name, tool_name=name, tool_kwargs=args)
 
 
 class Stub(ActionSelector):
@@ -83,7 +83,7 @@ async def test_delegate_retry_does_not_reask_primary():
     delegate = Stub(InvalidResponse("invalid"), Selection(calls=[pick("wait")]))
     selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
     with pytest.raises(InvalidResponse, match="invalid"):
-        await selector.select(turn.ctx, turn.device, turn.memory, turn.registry)
+        await turn.select(selector)
     turn.state.repairs = 1
     restored = _turn()
     restored.state = turn.state.model_copy(deep=True)
@@ -111,7 +111,7 @@ async def test_explicit_option_calls_delegate_but_completion_is_jevs():
     model.max_options = 1
     delegate = Stub(Selection(calls=[pick("wait")], thought="The status page shows 42."))
     selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
-    result = await selector.select(turn.ctx, turn.device, turn.memory, turn.registry)
+    result = await turn.select(selector)
     assert result.calls[0].tool_name == "wait"
     request = model.requests[0]
     option = next(candidate for candidate in request.options if candidate.action.name == "delegate")
@@ -127,12 +127,12 @@ async def test_explicit_option_calls_delegate_but_completion_is_jevs():
 
 
 @pytest.mark.anyio
-async def test_delegate_intent_never_persists_or_forwards_a_registered_code():
+async def test_delegate_intent_never_persists_or_forwards_a_registered_secret():
     turn = _turn()
-    code = "482731"
-    turn.registry.redactor.remember_codes(code)
+    secret = "fixture-password"
+    turn.registry.redactor.remember_sensitive(secret)
     model = Model(("delegate", 0.9), ("wait", 0.9))
-    delegate = Stub(Selection(calls=[pick("wait")], thought=f"The code is {code}."))
+    delegate = Stub(Selection(calls=[pick("wait")], thought=f"The password is {secret}."))
     selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
 
     await turn.select(selector)
@@ -142,9 +142,9 @@ async def test_delegate_intent_never_persists_or_forwards_a_registered_code():
     restored.observe(turn.state.current)
     await restored.select(selector)
 
-    persisted = code in serialized
-    assert not persisted, "Verification code persisted in workflow state"
-    redacted = model.requests[1].intent == "The code is ***."
+    persisted = secret in serialized
+    assert not persisted, "Sensitive value persisted in workflow state"
+    redacted = model.requests[1].intent == "The password is ***."
     assert redacted, "Primary selector did not receive the masked intent"
 
 
@@ -161,7 +161,7 @@ async def test_invalid_delegate_calls_do_not_route(calls):
 
     selector = DelegatingSelector(InvalidPrimary(Model()), Stub())
     with pytest.raises(InvalidResponse):
-        await selector.select(turn.ctx, turn.device, turn.memory, turn.registry)
+        await turn.select(selector)
 
 
 @pytest.mark.anyio
@@ -171,7 +171,7 @@ async def test_recursive_delegate_becomes_repair():
         DecisionSelector(Model(("delegate", 0.9)), "off"), Stub(Selection(calls=[pick("delegate")]))
     )
     with pytest.raises(InvalidResponse):
-        await selector.select(turn.ctx, turn.device, turn.memory, turn.registry)
+        await turn.select(selector)
 
 
 class Output(BaseModel):

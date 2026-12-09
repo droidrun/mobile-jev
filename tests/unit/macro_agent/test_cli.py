@@ -7,8 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from click.testing import CliRunner
 from llama_index.core.llms import MockLLM
-from mobilerun.cli.base import billing, safety
-from mobilerun.cli.base.billing import BillingConsentError
+from mobilerun.cli.base import safety
 from mobilerun.core.extensions import Extension, function
 from mobilerun.core.runs import observation_fingerprint
 from mobilerun.models.results import ExecutionResult
@@ -310,7 +309,9 @@ def test_agent_cli_confirms_once_before_replaying_sms(sms_replay, monkeypatch):
         base_replay(operator_type, **options)
 
     monkeypatch.setattr(module, "run_replay", with_sms)
-    monkeypatch.setattr(billing, "can_prompt", lambda _stream: True)
+    monkeypatch.setitem(
+        base_replay_module.confirm_paid_action.__globals__, "can_prompt", lambda _stream: True
+    )
 
     async def accept(message, *, default):
         assert opened == []
@@ -321,15 +322,20 @@ def test_agent_cli_confirms_once_before_replaying_sms(sms_replay, monkeypatch):
     result = CliRunner().invoke(macro_agent, ["replay", str(path), "emulator-5554"])
 
     assert result.exit_code == 0, result.output
-    confirm.assert_awaited_once_with(
-        "Send 1 SMS with paid billing (charges may apply)?", default=False
-    )
+    confirm.assert_awaited_once()
+    assert confirm.await_args.args[0].startswith("Send 1 SMS")
+    assert confirm.await_args.args[0].endswith("(charges may apply)?")
+    assert confirm.await_args.kwargs == {"default": False}
     assert messages == [("+15550100000", "offline")]
 
 
 def test_python_handoff_forwards_explicit_sms_consent(sms_replay, monkeypatch):
     path, messages, opened, service = sms_replay
-    monkeypatch.setattr(billing, "can_prompt", lambda _stream: False)
+    from mobilerun.errors.base import MobilerunError
+
+    monkeypatch.setitem(
+        base_replay_module.confirm_paid_action.__globals__, "can_prompt", lambda _stream: False
+    )
     options = dict(
         path=str(path),
         target="emulator-5554",
@@ -344,7 +350,7 @@ def test_python_handoff_forwards_explicit_sms_consent(sms_replay, monkeypatch):
         extensions=(service,),
     )
 
-    with pytest.raises(BillingConsentError, match="without confirmation"):
+    with pytest.raises(MobilerunError, match="pass --yes"):
         replay_handoff(None, None, **options)
     assert opened == []
 

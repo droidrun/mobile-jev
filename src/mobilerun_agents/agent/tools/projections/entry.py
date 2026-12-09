@@ -5,11 +5,13 @@ import json
 from collections.abc import Collection, Iterator
 from copy import copy
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple
+from typing import Any
 
 from mobilerun.core.credentials import CredentialProvider
 from mobilerun.core.extensions import Extension
 from mobilerun.core.extensions import Tool as FrameworkTool
+from mobilerun.core.mailbox import CloudMailbox
+from mobilerun.core.phone_number import CloudPhoneNumber
 from mobilerun_core import AsyncDevice
 from pydantic import BaseModel
 
@@ -53,22 +55,14 @@ _NATIVE_DESCRIPTIONS = {
 }
 
 
-VerificationRole = Literal["mailbox", "phone_number"]
-
-
-class VerificationRead(NamedTuple):
-    role: VerificationRole
-    method: str
-
-
 @dataclass(frozen=True)
 class ToolEntry:
     tool: RegistryTool
     arguments: type[BaseModel] | None = None
     local: Tool | None = None
     extension: FrameworkTool | None = None
-    verification_read: VerificationRead | None = None
     credential: bool = False
+    code_source: str | None = None
 
     def validate(self, arguments: dict[str, Any]) -> BaseModel:
         if self.extension is not None:
@@ -93,9 +87,7 @@ class ToolEntry:
 
     @property
     def sensitive(self) -> bool:
-        return bool(
-            self.tool.metadata.sensitive_parameters or self.verification_read or self.credential
-        )
+        return bool(self.tool.metadata.sensitive_parameters or self.credential)
 
     @classmethod
     def native(
@@ -105,9 +97,7 @@ class ToolEntry:
         for name in _NATIVE_NAMES:
             if (names is not None and name not in names) or not device.supports(name):
                 continue
-            if name == "tap_element" and (
-                screen is None or not device.state_provider.tree_supported
-            ):
+            if name == "tap_element" and screen is None:
                 continue
             spec = specs[name]
             if name == "tap_element":
@@ -179,14 +169,15 @@ class ToolEntry:
         )
 
     @classmethod
-    def from_extension(
-        cls, member: FrameworkTool, owner: Extension, verification_read: VerificationRead | None
-    ) -> ToolEntry:
+    def from_extension(cls, member: FrameworkTool, owner: Extension) -> ToolEntry:
         _, _, method = member.canonical_name.partition(".")
-        credential = False
-        match owner:
-            case CredentialProvider() if method == "type_secret":
-                credential = True
+        # Listing returns only credential metadata; other vault calls may type secrets.
+        credential = isinstance(owner, CredentialProvider) and method != "list"
+        code_source = None
+        if isinstance(owner, CloudMailbox):
+            code_source = "mailbox"
+        elif isinstance(owner, CloudPhoneNumber):
+            code_source = "phone_number"
         return cls(
             RegistryTool(
                 ActionMetadata(
@@ -200,6 +191,6 @@ class ToolEntry:
                 )
             ),
             extension=member,
-            verification_read=verification_read,
             credential=credential,
+            code_source=code_source,
         )

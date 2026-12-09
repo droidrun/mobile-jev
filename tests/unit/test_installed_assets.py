@@ -107,10 +107,9 @@ def test_installed_cli_help_from_empty_cwd(args, expected, tmp_path):
         env=env,
     ).stdout.strip()
     required = SpecifierSet(">=0.9.0,<0.10")
-    if installed not in required:
-        pytest.skip(
-            f"Installed framework version mismatch: mobilerun {installed}; requires {required}"
-        )
+    assert (
+        installed in required
+    ), f"Installed framework version mismatch: mobilerun {installed}; requires {required}"
     result = subprocess.run(
         [str(cli), *args], cwd=EMPTY, capture_output=True, text=True, timeout=30, env=env
     )

@@ -7,6 +7,7 @@ from threading import Lock
 from uuid import UUID, uuid4
 
 from filelock import FileLock
+from mobilerun.config.settings import get_settings
 from posthog import Posthog
 
 from mobilerun_agents.config.settings import get_agent_settings
@@ -29,7 +30,7 @@ def _client() -> Posthog:
 
 
 def _identity_path() -> Path:
-    return Path.home() / ".droidrun" / "user_id"
+    return get_settings().MOBILERUN_USER_CONFIG_DIR / "user_id"
 
 
 def _identity() -> str:
@@ -38,10 +39,16 @@ def _identity() -> str:
     with FileLock(str(path) + ".lock", timeout=0):
         try:
             return str(UUID(path.read_text().strip()))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
+            legacy = Path.home() / ".droidrun" / "user_id"
+            try:
+                identity = str(UUID(legacy.read_text().strip()))
+            except (OSError, ValueError):
+                identity = str(uuid4())
+        except ValueError:
             identity = str(uuid4())
-            path.write_text(identity)
-            return identity
+        path.write_text(identity)
+        return identity
 
 
 class RunAnalytics:

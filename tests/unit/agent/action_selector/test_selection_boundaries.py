@@ -191,7 +191,7 @@ def _llm(*calls, native=True):
 
 
 def _select(turn, selector):
-    return asyncio.run(selector.select(turn.ctx, turn.device, turn.memory, turn.registry))
+    return asyncio.run(turn.select(selector))
 
 
 @pytest.mark.parametrize("native", [True, False])

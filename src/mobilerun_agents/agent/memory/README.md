@@ -6,7 +6,7 @@
 **What belongs here / what doesn't:** Blocks render from live workflow state.
 When the executor workflow accepts a selection from the LLM, it stores the
 user prompt and the assistant's thought and calls as text. It never saves
-screenshots, provider tool-call metadata, or one-turn verification feedback.
+screenshots or provider tool-call metadata.
 On sensitive turns it stores only a masked prompt and the tool names, without
 thought or arguments. Before the next selection it scrubs newly recognized
 secrets from stored active and archived chat turns.
@@ -128,8 +128,7 @@ Android and iOS for apps with a bundled card. To disable them, omit `app_cards`
 from `memory.executor.blocks`. Delete the removed top-level `memory.blocks` key.
 `last_step` includes every call from the previous step and its screen transition.
 It includes call arguments, the executor's thought, and actual result summaries,
-which are not in the stored chat reply. Raw verification codes are available only
-to the next selector, not in this block or chat history.
+which are not in the stored chat reply.
 The block contains no prior screenshot. Omit
 `memory.executor.options.last_step.screenshot` or set it to `false`; use model
 profile `vision: on` for the current screen in the selector prompt.

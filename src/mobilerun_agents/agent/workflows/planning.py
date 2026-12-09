@@ -5,7 +5,6 @@ from collections.abc import Callable
 from itertools import groupby
 from typing import Any, Literal, cast
 
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.runs import recording_scope
 from pydantic import BaseModel, PositiveInt, ValidationError
 from workflows import Context, Workflow, step
@@ -18,6 +17,7 @@ from mobilerun_agents.agent.action_selector import (
     LLMSelector,
 )
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
+from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
 from mobilerun_agents.agent.events import (
     Acted,
     Detail,
@@ -29,6 +29,7 @@ from mobilerun_agents.agent.events import (
 )
 from mobilerun_agents.agent.memory.memory import RunMemory
 from mobilerun_agents.agent.memory.utils.blocks.tools import block_tools
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.planner import Finish, Plan, Planner
 from mobilerun_agents.agent.planner.base import remaining_child_steps, remaining_steps
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
@@ -214,8 +215,9 @@ class PlanningWorkflow(Workflow):
         feedback = None
         output_attempts = 0
         registry = session.registry.with_tools(block_tools(memory.memory_blocks))
-        tools = registry.tools(exclude=session.registry.by_name)
-        tool_names = {member.metadata.get_name() for member in tools}
+        base_names = session.registry.by_name.keys()
+        tool_names = registry.by_name.keys() - base_names
+        prompt = LlamaIndexPromptMemory(memory)
         while remaining_steps(state) > 0:
             state.planner_turns += 1
             child_budget = min(self.config.planning.subgoal_steps, remaining_child_steps(state))
@@ -224,15 +226,15 @@ class PlanningWorkflow(Workflow):
             try:
                 with recording_scope(enabled=False):
                     planner = self.planner.bind(self.output_schema, repair).with_tools(
-                        tools, feedback
+                        registry, exclude=base_names, feedback=feedback
                     )
                     screen = session.screen.current(state.current) if state.current else None
-                    decision = await planner.with_screen(screen).plan(ctx, memory)
+                    decision = await planner.with_screen(screen).plan(ctx, prompt)
             except InvalidResponse:
                 repair = "Invalid planner tool call"
                 continue
             match decision:
-                case ToolSelection() as call:
+                case SelectedCall() as call:
                     if remaining_steps(state) <= 0 or call.tool_name not in tool_names:
                         repair = "Call complete on the final turn; otherwise use an available tool."
                         continue

@@ -66,10 +66,10 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         async with tracing.trace_run(
             TracingConfig(enabled=True), "first", redactor=redactor
         ) as run:
-            redactor.remember_codes("474820")
+            redactor.remember_sensitive("fixture-password")
             from opentelemetry.trace import get_current_span
 
-            get_current_span().set_attribute("agent.test", "Code 474 820")
+            get_current_span().set_attribute("agent.test", "Password fixture-password")
             select_action("secret")
             run.finish(True, 2)
         select_action("outside")
@@ -83,7 +83,7 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         assert child.parent.span_id == root.context.span_id
         assert child.attributes["session.id"] == "first"
         assert root.attributes["agent.success"] is True and root.attributes["agent.steps"] == 2
-        assert root.attributes["agent.test"] == "Code ***"
+        assert root.attributes["agent.test"] == "Password ***"
         assert "secret" not in str(child.attributes)
     finally:
         LlamaIndexInstrumentor().uninstrument()

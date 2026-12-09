@@ -3,17 +3,19 @@
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.runs import recording_scope
+from mobilerun.utils.redaction import secret_scope
 from mobilerun_core import Action
 from pydantic import BaseModel, ValidationError
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
-from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
+from mobilerun_agents.agent.action_selector.base import ActionSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
+from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Repaired, Selected
 from mobilerun_agents.agent.memory.utils.storage.privacy import scrub_chat_history
+from mobilerun_agents.agent.models.selection import SelectedCall, Selection
 from mobilerun_agents.agent.progress.guard import check
 from mobilerun_agents.agent.tools.atomic.scope import action_scope
 from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
@@ -24,7 +26,6 @@ from mobilerun_agents.config.user_config import AgentConfig
 from .core.privacy import mask_value
 from .core.state import ActionRecord, AgentState, Outcome, TerminalStatus
 from .resources import MemoryResource, SessionResource, screen_location
-from .utils.verification.feedback import VerificationPrompt
 
 
 class Begin(StartEvent):
@@ -41,7 +42,7 @@ class Select(Event):
 
 
 class Act(Event):
-    calls: list[ToolSelection]
+    calls: list[SelectedCall]
     thought: str | None
 
 
@@ -132,13 +133,13 @@ class AgentWorkflow(Workflow):
             memory.token_limit = min(memory.token_limit, limit)
         try:
             await scrub_chat_history(memory, registry.redactor)
-            feedback = registry.take_verification_feedback()
-            prompt = VerificationPrompt.for_selection(memory, feedback) if feedback else memory
+            codes = registry.take_next_codes()
+            prompt = LlamaIndexPromptMemory(memory, codes)
             try:
-                with recording_scope(enabled=False):
+                with recording_scope(enabled=False), secret_scope(redactor=registry.redactor):
                     selection = await self.selector.select(ctx, session.device, prompt, registry)
             finally:
-                feedback.clear()
+                codes.clear()
             if selection.abstained:
                 abstention = selection.jev_abstention
                 if abstention is not None:
@@ -193,14 +194,8 @@ class AgentWorkflow(Workflow):
         number = state.step_count + 1
         if reason is None:
             if (turn := selection.chat_turn) is not None:
-                # LlamaIndex retains a single oversized turn by design. Don't
-                # admit one when the model has a known context limit.
-                if (
-                    limit is None
-                    or sum(len(memory.tokenizer_fn(message.content or "")) for message in turn)
-                    <= memory.token_limit * memory.chat_history_token_ratio
-                ):
-                    await memory.aput_messages(list(turn))
+                with secret_scope(redactor=registry.redactor):
+                    await prompt.commit(turn, enforce_budget=limit is not None)
             ctx.write_event_to_stream(
                 Selected(
                     step=number,

@@ -32,6 +32,7 @@ mobilerun agent configure show deep
 mobilerun agent configure default fast
 mobilerun agent configure default --unset
 mobilerun agent run "Open Settings" DEVICE --setup deep --vision off
+mobilerun agent run "Open Settings" DEVICE --operator custom
 mobilerun task status TASK_ID --json
 mobilerun agent task trajectory TASK_ID --json
 mobilerun agent configure remove deep

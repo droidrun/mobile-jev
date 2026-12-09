@@ -1,9 +1,9 @@
 """Live workflow events, including safe tool selections and device-step links."""
 
-from llama_index.core.tools import ToolSelection
 from pydantic import Field, field_validator
 from workflows.events import Event
 
+from .models.selection import SelectedCall
 from .workflows.core.privacy import mask_value
 from .workflows.core.state import ActionRecord, SubgoalResult
 
@@ -17,7 +17,7 @@ class Observed(Event):
 
 class Selected(Event):
     step: int
-    calls: list[ToolSelection]
+    calls: list[SelectedCall]
     thought: str | None = None
     confidence: float | None = None
     abstained: bool = False

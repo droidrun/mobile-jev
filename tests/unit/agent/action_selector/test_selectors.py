@@ -3,7 +3,7 @@ from dataclasses import replace
 from io import BytesIO
 
 import pytest
-from llama_index.core.base.llms.types import TextBlock, ToolCallBlock
+from llama_index.core.base.llms.types import AudioBlock, TextBlock, ToolCallBlock
 from llama_index.core.llms import ChatMessage, ChatResponse, ImageBlock
 from llama_index.core.memory.memory import DEFAULT_MEMORY_BLOCKS_TEMPLATE
 from llama_index.llms.anthropic.utils import messages_to_anthropic_messages
@@ -19,12 +19,12 @@ from mobilerun_core import Action, ScreenGeometry
 from PIL import Image
 
 from mobilerun_agents.agent.action_selector import DecisionSelector
-from mobilerun_agents.agent.action_selector.base import NativeToolAPI
 from mobilerun_agents.agent.action_selector.decision_model.base import Decision
 from mobilerun_agents.agent.action_selector.decision_model.images import prepare_image
 from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
-from mobilerun_agents.agent.action_selector.llm.models import Capabilities
+from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
+from mobilerun_agents.agent.action_selector.llm.models import Capabilities, NativeToolAPI
 from mobilerun_agents.agent.events import Detail, Observed
 from mobilerun_agents.agent.logs import ConsoleLog
 from mobilerun_agents.agent.memory import read_memory
@@ -33,7 +33,6 @@ from mobilerun_agents.agent.tools.declarations.decorator import tool
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.state import ActionRecord
-from mobilerun_agents.agent.workflows.utils.verification.feedback import VerificationPrompt
 from mobilerun_agents.config.user_config import (
     DecisionConfig,
     MemoryConfig,
@@ -254,7 +253,9 @@ async def test_llm_replays_text_turns_without_images_or_unmatched_native_calls(i
             turn.state.repair = f"Screen hint {step}"
             selection = await turn.select(Chat())
             assert selection.chat_turn is not None
-            await turn.memory.aput_messages(list(selection.chat_turn))
+            await LlamaIndexPromptMemory(turn.memory).commit(
+                selection.chat_turn, enforce_budget=False
+            )
         stored = await read_memory(turn.memory, turn.ctx)
         assert [msg.role for msg in stored] == ["user", "assistant"] * 3
         assert [msg.content for msg in stored[1::2]] == [
@@ -289,9 +290,29 @@ async def test_llm_replays_text_turns_without_images_or_unmatched_native_calls(i
 
 
 @pytest.mark.anyio
-async def test_llm_chat_history_does_not_store_sensitive_inputs_or_verification_feedback():
+async def test_llm_keeps_native_media_from_configured_memory():
+    audio = AudioBlock(url="https://example.test/recording.wav")
+
+    class Chat(LLMSelector):
+        async def _achat(self, messages, **kwargs):
+            assert messages[-2].blocks == [TextBlock(text="Reference audio"), audio]
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant",
+                    content='<function_calls><invoke name="wait"></invoke></function_calls>',
+                )
+            )
+
+    turn = _wait_turn()
+    turn.memory.aget.return_value = [
+        ChatMessage(role="user", blocks=[TextBlock(text="Reference audio"), audio])
+    ]
+    assert (await turn.select(Chat("on"))).calls[0].tool_name == "wait"
+
+
+@pytest.mark.anyio
+async def test_llm_chat_history_does_not_store_sensitive_inputs():
     declared = "fake-declared-secret"
-    code = "739265"
 
     @tool(sensitive_parameters=frozenset({"text"}))
     async def write_private(text: str) -> None:
@@ -299,12 +320,11 @@ async def test_llm_chat_history_does_not_store_sensitive_inputs_or_verification_
 
     class Chat(LLMSelector):
         async def _achat(self, messages, **kwargs):
-            assert any(code in msg.content for msg in messages[:-1])
             return ChatResponse(
                 message=ChatMessage(
                     role="assistant",
                     content=(
-                        f"Using {declared} and {code}. <function_calls>"
+                        f"Using {declared}. <function_calls>"
                         f'<invoke name="write_private"><parameter name="text">{declared}'
                         "</parameter></invoke></function_calls>"
                     ),
@@ -313,22 +333,16 @@ async def test_llm_chat_history_does_not_store_sensitive_inputs_or_verification_
 
     turn = _wait_turn()
     turn.registry = turn.registry.with_tools([write_private])
-    turn.registry.redactor.remember_codes(code)
-    turn.state.repair = f"Never retain {declared} or {code}"
+    turn.state.repair = f"Never retain {declared}"
     memory = RunMemory.for_executor(MobileConfig(), "android")
-    turn.memory = VerificationPrompt.for_selection(memory, [code])
+    turn.memory = memory
     try:
         selected = await turn.select(Chat("off"))
         assert selected.calls[0].tool_kwargs == {"text": declared}
         assert await memory.aget_all() == []
         assert selected.chat_turn is not None
-        stored = selected.chat_turn
-        assert [msg.role for msg in stored] == ["user", "assistant"]
-        assert stored[-1].content == "write_private"
-        assert all(
-            declared not in msg.model_dump_json() and code not in msg.model_dump_json()
-            for msg in stored
-        )
+        assert selected.chat_turn.assistant == "write_private"
+        assert selected.chat_turn.user == "***"
     finally:
         await memory.aclose()
 
@@ -368,7 +382,7 @@ async def test_sensitive_turn_keeps_call_names_only(opaque):
         selection = await turn.select(Chat("off"))
         assert selection.calls[-1].tool_kwargs == {parameter: marker}
         assert selection.chat_turn is not None
-        assert [msg.content for msg in selection.chat_turn] == [
+        assert [selection.chat_turn.user, selection.chat_turn.assistant] == [
             "***",
             name if opaque else f"{name}\ntype",
         ]

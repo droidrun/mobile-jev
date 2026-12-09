@@ -7,9 +7,7 @@ import click
 import httpx
 from mobilerun.cli.base.menu import MenuGroup
 from mobilerun.cli.base.run import coro
-from mobilerun.clients.cloud.tasks import Tasks
 from mobilerun.errors.cloud import CloudAPIError, CloudAuthRequired, CloudResourceNotFound
-from mobilerun.models.billing import Billing
 from mobilerun_sdk.types.task_get_trajectory_response import TrajectoryTrajectoryScreenshotEvent
 
 
@@ -29,8 +27,10 @@ def task() -> None:
 @coro
 async def trajectory(task_id: str, out: Path | None, as_json: bool) -> None:
     """Show TASK_ID's trajectory and optionally download screenshots."""
+    from mobilerun.clients.cloud.resources.tasks import Tasks
+
     try:
-        result = await Tasks(billing=Billing.NO_COMMERCE).trajectory(task_id)
+        result = await Tasks().trajectory(task_id)
     except CloudResourceNotFound:
         raise click.ClickException(f"Task not found: {task_id}") from None
     except CloudAuthRequired:

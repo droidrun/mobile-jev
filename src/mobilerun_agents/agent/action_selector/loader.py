@@ -1,6 +1,5 @@
 """Resolve the configured selector and its optional delegate by profile name."""
 
-import os
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,7 +13,6 @@ from mobilerun_agents.agent.action_selector.decision_model.typesafe import TypeS
 from mobilerun_agents.agent.action_selector.delegating import DelegatingSelector
 from mobilerun_agents.agent.action_selector.llm.factory import build_llm, capabilities
 from mobilerun_agents.agent.action_selector.llm.llama_index import LlamaIndexLLMSelector
-from mobilerun_agents.agent.action_selector.llm.models import MODELS
 from mobilerun_agents.agent.auth import CredentialMissing, resolve
 from mobilerun_agents.agent.planner import LlamaIndexPlanner, Planner
 from mobilerun_agents.config.loader import ConfigLoader
@@ -148,9 +146,8 @@ async def default_setup() -> SetupSpec:
 
 async def _credential_profile() -> tuple[LLMProfile, str]:
     for provider, model in DEFAULT_MODELS.items():
-        env = MODELS[provider].env_var
         try:
-            key = await resolve(provider, os.environ.get(env) if env else None)
+            key = await resolve(provider)
         except CredentialMissing:
             continue
         return LLMProfile(provider=provider, model=model), key.api_key

@@ -4,7 +4,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.extensions import Extension, compile_tools, function, tool_dispatch_guard
 from mobilerun.core.operator import Operator
@@ -19,6 +18,7 @@ from pydantic import BaseModel
 
 from mobilerun_agents import AgentOperator, Selection
 from mobilerun_agents.agent.action_selector import ActionSelector
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.user_config import MobileConfig
 from mobilerun_agents.macro_agent import MacroAgentOperator
@@ -139,6 +139,7 @@ async def test_repair_splices_next_version_and_does_not_redispatch(write_macro, 
         assert result.steps == len(taps(driver))
         [(device, prompt, options)] = repair.calls
         assert device is phone and '"ready"' in prompt and "A broader goal" not in prompt
+        assert "may already have happened" in prompt
         assert options["max_steps"] == (4 if phase == "before" else 3)
         assert 0 < options["timeout"] <= 30
         rows = audit(result)
@@ -175,7 +176,7 @@ async def test_supplied_agent_records_repair_in_macro_run(write_macro):
         async def select(self, ctx, device, memory, registry):
             name, arguments = next(self.calls)
             return Selection(
-                calls=[ToolSelection(tool_id=name, tool_name=name, tool_kwargs=arguments)]
+                calls=[SelectedCall(tool_id=name, tool_name=name, tool_kwargs=arguments)]
             )
 
     source = write_macro([tap(1, 1, fp("original"), fp("ready"))])

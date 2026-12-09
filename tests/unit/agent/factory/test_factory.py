@@ -97,6 +97,32 @@ async def test_key_order_checks_saved_and_environment(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("env", ["GOOGLE_API_KEY", "GEMINI_API_KEY"])
+async def test_gemini_environment_key_is_used_by_auth_factory_and_cli(monkeypatch, env):
+    from mobilerun_agents.agent.auth import resolve
+
+    monkeypatch.setenv(env, "fixture-gemini")
+    assert (await resolve("gemini")).api_key == "fixture-gemini"
+    assert (await build_llm("gemini", "gemini-3.8-flash")).model == "gemini-3.8-flash"
+    result = CliRunner().invoke(cli, ["agent", "providers", "list"])
+    assert result.exit_code == 0, result.output
+    assert f"gemini\t{env} set" in result.output
+
+
+@pytest.mark.anyio
+async def test_gemini_prefers_google_api_key_when_both_are_set(monkeypatch):
+    from mobilerun_agents.agent.auth import resolve
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "fixture-primary")
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-alias")
+    assert (await resolve("gemini")).api_key == "fixture-primary"
+    result = CliRunner().invoke(cli, ["agent", "providers", "list"])
+    assert result.exit_code == 0, result.output
+    assert "gemini\tGOOGLE_API_KEY set" in result.output
+    assert "GEMINI_API_KEY set" not in result.output
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "role,model,override,expected",
     [
@@ -162,6 +188,7 @@ async def test_anthropic_without_offline_thinking_capability(monkeypatch):
 async def test_openai_planner_requires_one_native_tool_on_the_wire(monkeypatch):
     from workflows import Context
 
+    from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
     from mobilerun_agents.agent.memory.memory import RunMemory
     from mobilerun_agents.agent.planner import Plan
     from mobilerun_agents.agent.workflows.core.state import PlanningState
@@ -197,7 +224,9 @@ async def test_openai_planner_requires_one_native_tool_on_the_wire(monkeypatch):
     ConfigLoader.save(config)
     memory = RunMemory.for_planner(config, state, "android")
     try:
-        assert await (await default_setup()).planner.plan(ctx, memory) == Plan(("Check status",))
+        assert await (await default_setup()).planner.plan(
+            ctx, LlamaIndexPromptMemory(memory)
+        ) == Plan(("Check status",))
     finally:
         await memory.aclose()
     [request] = requests

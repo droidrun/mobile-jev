@@ -8,17 +8,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from uuid import uuid4
 
-from llama_index.core.memory import Memory
-from llama_index.core.tools import BaseTool, ToolSelection
 from mobilerun.models.screen import ScreenView
 from mobilerun_core import Action, AsyncDevice
-from workflows import Context
 
-from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
+from mobilerun_agents.agent.action_selector.base import ActionSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.events import Detail
-from mobilerun_agents.agent.logs.memory import report_memory
-from mobilerun_agents.agent.memory import read_memory
+from mobilerun_agents.agent.models.selection import SelectedCall, Selection
+from mobilerun_agents.agent.models.turn import PromptMemory, TurnContext
 from mobilerun_agents.agent.tools.atomic import (
     AtomicTool,
     has_device_atomic_exception,
@@ -47,7 +44,7 @@ class DecisionInput:
     state: ScreenView | None = None
     memory: str = ""
     screenshot: bytes | None = None
-    registry: Mapping[str, BaseTool] = field(default_factory=dict)
+    registry: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     options: tuple[ActionCandidate, ...] = ()
     instructions: str = ""
     intent: str = field(default="", repr=False)
@@ -133,9 +130,9 @@ class DecisionSelector(ActionSelector):
 
     async def select(
         self,
-        ctx: Context[AgentState],
+        ctx: TurnContext[AgentState],
         device: AsyncDevice,
-        memory: Memory,
+        memory: PromptMemory[AgentState],
         registry: ToolRegistry,
         extra: tuple[AtomicTool, ...] = (),
         intent: str = "",
@@ -204,8 +201,7 @@ class DecisionSelector(ActionSelector):
         if not options:
             names = ", ".join(registry.by_name) or "(none)"
             raise SelectorCannotServe(f"Jev has no usable action among: {names}.")
-        context = await read_memory(memory, ctx)
-        report_memory(ctx, memory, context)
+        context = await memory.read(ctx, vision=False, selector="jev")
         step_context = [self._previous_action_feedback(state), state.repair]
         if snapshot.device_context:
             step_context.append(snapshot.model_dump_json(include={"device_context"}))
@@ -214,8 +210,10 @@ class DecisionSelector(ActionSelector):
             previous_action="\n".join(part for part in step_context if part) or None,
             state=None if only else ui,
             screenshot=screenshot,
-            memory="\n".join(m.content or "" for m in context),
-            registry=offered,
+            memory="\n".join(message.content for message in context),
+            registry={
+                name: member.metadata.get_parameters_dict() for name, member in offered.items()
+            },
             options=options,
             intent=intent,
             detail=lambda section, text: ctx.write_event_to_stream(
@@ -305,10 +303,12 @@ class DecisionSelector(ActionSelector):
             )
         return Selection(
             calls=[
-                ToolSelection(
-                    tool_id=f"call_{uuid4().hex}",
-                    tool_name=action.name,
-                    tool_kwargs=dict(action.arguments),
+                SelectedCall.model_validate(
+                    {
+                        "tool_id": f"call_{uuid4().hex}",
+                        "tool_name": action.name,
+                        "tool_kwargs": action.arguments,
+                    }
                 )
             ],
             thought=decision.thought or None,

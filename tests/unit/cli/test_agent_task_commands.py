@@ -4,8 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from mobilerun.clients.cloud import client as connection
-from mobilerun.models.billing import Billing
 from mobilerun_sdk.types import TaskGetTrajectoryResponse
 
 from mobilerun_agents.cli.agent.group import agent
@@ -20,11 +18,12 @@ def test_base_task_commands_are_not_available_under_agent(command):
 
 @pytest.fixture
 def cloud(monkeypatch):
+    from mobilerun.clients.cloud.transport import client as connection
+
     sdk = SimpleNamespace(tasks=SimpleNamespace())
 
     @asynccontextmanager
-    async def client(api_key, base_url, *, billing):
-        assert billing is Billing.NO_COMMERCE
+    async def client(api_key, base_url, **kwargs):
         yield sdk
 
     # cloud_client itself is a synchronous factory returning an async context manager.
@@ -87,6 +86,7 @@ def test_trajectory_prompts_for_missing_task_id(cloud, monkeypatch):
 
 
 def test_not_logged_in(monkeypatch):
+    from mobilerun.clients.cloud.transport import client as connection
     from mobilerun.errors.cloud import CloudAuthRequired
 
     def missing(*args, **kwargs):
@@ -126,3 +126,18 @@ def test_trajectory_without_out_does_not_download(cloud, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", no_http)
     result = CliRunner().invoke(agent, ["task", "trajectory", "abc"])
     assert result.exit_code == 0 and '"trajectory": []' in result.output
+
+
+def test_trajectory_does_not_supply_billing(monkeypatch):
+    from mobilerun.clients.cloud.resources.tasks import Tasks
+
+    calls = []
+
+    async def trajectory(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return TaskGetTrajectoryResponse.model_validate({"trajectory": []})
+
+    monkeypatch.setattr(Tasks, "trajectory", trajectory)
+    result = CliRunner().invoke(agent, ["task", "trajectory", "abc"])
+    assert result.exit_code == 0, result.output
+    assert calls == [(("abc",), {})]

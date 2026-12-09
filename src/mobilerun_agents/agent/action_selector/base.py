@@ -1,32 +1,15 @@
 """Selectors choose actions; the workflow alone executes them."""
 
 from abc import ABC, abstractmethod
-from typing import Literal
 
-from llama_index.core.llms import ChatMessage
-from llama_index.core.memory import Memory
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.screen import ScreenSnapshot
 from mobilerun_core import AsyncDevice
-from pydantic import BaseModel, Field
-from workflows import Context
 
+from mobilerun_agents.agent.models.selection import Selection
+from mobilerun_agents.agent.models.turn import PromptMemory, TurnContext
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
-from mobilerun_agents.agent.workflows.core.state import AgentState, JevAbstention
-
-NativeToolAPI = Literal["responses", "chat_completions", "anthropic", "gemini"]
-
-
-class Selection(BaseModel):
-    calls: list[ToolSelection] = Field(default_factory=list)
-    thought: str | None = None
-    confidence: float | None = None
-    abstained: bool = False
-    jev_abstention: JevAbstention | None = None
-    chat_turn: tuple[ChatMessage, ChatMessage] | None = Field(
-        default=None, exclude=True, repr=False
-    )
+from mobilerun_agents.agent.workflows.core.state import AgentState
 
 
 class ActionSelector(ABC):
@@ -34,12 +17,20 @@ class ActionSelector(ABC):
 
     @abstractmethod
     async def select(
-        self, ctx: Context[AgentState], device: AsyncDevice, memory: Memory, registry: ToolRegistry
+        self,
+        ctx: TurnContext[AgentState],
+        device: AsyncDevice,
+        memory: PromptMemory[AgentState],
+        registry: ToolRegistry,
     ) -> Selection: ...
 
     @staticmethod
     async def _selection_screen(
-        ctx: Context[AgentState], snapshot: StepSnapshot, registry: ToolRegistry, *, vision: bool
+        ctx: TurnContext[AgentState],
+        snapshot: StepSnapshot,
+        registry: ToolRegistry,
+        *,
+        vision: bool,
     ) -> tuple[StepSnapshot, ScreenSnapshot | None]:
         screen = registry.screen
         if screen is None:

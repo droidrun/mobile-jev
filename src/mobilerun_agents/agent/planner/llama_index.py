@@ -1,27 +1,30 @@
 """Ask one LLM to plan the next subgoals or complete the overall run."""
 
 import asyncio
+from collections.abc import Collection
 from copy import copy
 from typing import Annotated
 
 from llama_index.core.base.llms.types import ImageBlock
 from llama_index.core.llms import LLM, ChatMessage, ChatResponse
-from llama_index.core.memory import Memory
-from llama_index.core.tools import BaseTool, FunctionTool, ToolSelection
+from llama_index.core.tools import BaseTool, FunctionTool
 from mobilerun.core.screen import ScreenSnapshot
 from mobilerun.models.context import JSONValue
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from workflows import Context
 
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse, achat
 from mobilerun_agents.agent.action_selector.llm.factory import adapter_capabilities
 from mobilerun_agents.agent.action_selector.llm.parsing import parse_native_tool_calls
-from mobilerun_agents.agent.memory import read_memory
+from mobilerun_agents.agent.models.plan import Finish, Plan
+from mobilerun_agents.agent.models.selection import SelectedCall
+from mobilerun_agents.agent.models.turn import PromptMemory, TurnContext
+from mobilerun_agents.agent.tools.registry import ToolRegistry
+from mobilerun_agents.agent.utils.llama_index.messages import chat_messages
 from mobilerun_agents.agent.workflows.core.state import PlanningState
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import AgentConfig
 
-from .base import Finish, Plan, Planner, remaining_child_steps, remaining_steps
+from .base import Planner, remaining_child_steps, remaining_steps
 
 
 class _SetPlan(BaseModel):
@@ -44,7 +47,7 @@ class _Complete(BaseModel):
 
 def _decision(
     response: ChatResponse, error: str, can_plan: bool, complete_only: bool, tool_names: set[str]
-) -> Plan | Finish | ToolSelection:
+) -> Plan | Finish | SelectedCall:
     parsed = parse_native_tool_calls(response.message)
     if len(parsed.calls) == 1:
         call = parsed.calls[0]
@@ -65,10 +68,12 @@ def _decision(
                         answer.success, answer.message, answer.output if answer.success else None
                     )
                 case name if name in tool_names:
-                    return ToolSelection(
-                        tool_id=call.call_id or name,
-                        tool_name=name,
-                        tool_kwargs=dict(call.action.arguments),
+                    return SelectedCall.model_validate(
+                        {
+                            "tool_id": call.call_id or name,
+                            "tool_name": name,
+                            "tool_kwargs": call.action.arguments,
+                        }
                     )
         except ValidationError:
             raise InvalidResponse(error) from None
@@ -94,9 +99,11 @@ class LlamaIndexPlanner(Planner):
         planner._screen = screen
         return planner
 
-    def with_tools(self, tools: tuple[BaseTool, ...], feedback: str | None) -> "LlamaIndexPlanner":
+    def with_tools(
+        self, registry: ToolRegistry, *, exclude: Collection[str], feedback: str | None
+    ) -> "LlamaIndexPlanner":
         planner = copy(self)
-        planner._tools = tools
+        planner._tools = registry.tools(exclude=exclude)
         planner._feedback = feedback
         return planner
 
@@ -111,8 +118,8 @@ class LlamaIndexPlanner(Planner):
         return planner
 
     async def plan(
-        self, ctx: Context[PlanningState], memory: Memory
-    ) -> Plan | Finish | ToolSelection:
+        self, ctx: TurnContext[PlanningState], memory: PromptMemory[PlanningState]
+    ) -> Plan | Finish | SelectedCall:
         state = await ctx.store.get_state()
         can_plan = remaining_child_steps(state) > 0
         memory_tools = self._tools if remaining_steps(state) > 0 else ()
@@ -172,7 +179,7 @@ class LlamaIndexPlanner(Planner):
         )
         config = self.config.decision
         error = render_prompt(config.invalid_arguments_prompt)
-        context = await read_memory(memory, ctx)
+        context = chat_messages(await memory.read(ctx))
         if context and context[0].role == "system":
             # Native adapters expect a single system message; planner blocks are text-only.
             system.blocks.extend(context.pop(0).blocks)

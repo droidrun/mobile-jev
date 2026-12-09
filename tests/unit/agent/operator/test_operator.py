@@ -3,11 +3,9 @@ import json
 import logging
 from datetime import date
 from enum import Enum
-from importlib import metadata
 from pathlib import Path
 
 import pytest
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.extensions import Extension, function
 from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
@@ -35,8 +33,8 @@ from mobilerun_agents import (
 )
 from mobilerun_agents.agent.action_selector import ActionSelector
 from mobilerun_agents.agent.events import Acted, Finished
-from mobilerun_agents.agent.memory import read_memory
 from mobilerun_agents.agent.memory.memory import RunMemory
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.operators import agent as agent_entry
 from mobilerun_agents.agent.operators import consumers
 from mobilerun_agents.agent.operators import planning as planning_entry
@@ -57,7 +55,7 @@ class Script(ActionSelector):
 
     async def select(self, ctx, device, memory, registry):
         name, args = next(self.calls)
-        return Selection(calls=[ToolSelection(tool_id=name, tool_name=name, tool_kwargs=args)])
+        return Selection(calls=[SelectedCall(tool_id=name, tool_name=name, tool_kwargs=args)])
 
 
 class ScriptPlanner(Planner):
@@ -81,11 +79,11 @@ async def test_configured_notes_are_callable_and_visible_next_turn(planning, ena
     class Selector(ActionSelector):
         async def select(self, ctx, device, memory, registry):
             assert ("note" in registry.by_name) is enabled
-            messages = await read_memory(memory, ctx)
+            messages = await memory.read(ctx)
             if enabled and not (await ctx.store.get_state()).notes:
                 return Selection(
                     calls=[
-                        ToolSelection(
+                        SelectedCall(
                             tool_id="save", tool_name="note", tool_kwargs={"text": "Executor fact"}
                         )
                     ]
@@ -94,7 +92,7 @@ async def test_configured_notes_are_callable_and_visible_next_turn(planning, ena
                 assert any("Executor fact" in message.content for message in messages)
             return Selection(
                 calls=[
-                    ToolSelection(
+                    SelectedCall(
                         tool_id="done",
                         tool_name="complete",
                         tool_kwargs={"success": True, "message": "done"},
@@ -331,7 +329,7 @@ async def test_thought_links_to_entire_batch_but_tool_entries_keep_exact_links(c
             if not (await ctx.store.get_state()).actions:
                 return Selection(
                     calls=[
-                        ToolSelection(tool_id=str(i), tool_name="type", tool_kwargs={"text": value})
+                        SelectedCall(tool_id=str(i), tool_name="type", tool_kwargs={"text": value})
                         for i, value in enumerate(("first", "second"))
                     ],
                     thought="Enter both values",
@@ -436,8 +434,7 @@ async def test_operator_memory_blocks_are_available_to_each_agent(config, monkey
     from mobilerun_agents.agent.memory import registry as block_registry
     from mobilerun_agents.agent.workflows.core.state import AgentState, PlanningState
 
-    monkeypatch.setattr(metadata, "entry_points", lambda **kwargs: ())
-    block_registry._installed.cache_clear()
+    monkeypatch.setattr(block_registry.plugins, "discover", lambda group: {})
 
     class LocalBlock(StateBlock[AgentState | PlanningState, str]):
         name: str = "local"
@@ -449,15 +446,15 @@ async def test_operator_memory_blocks_are_available_to_each_agent(config, monkey
 
     class Selector(Script):
         async def select(self, ctx, device, memory, registry):
-            (message,) = await read_memory(memory, ctx)
+            (message,) = await memory.read(ctx)
             goal = next(goals)
             assert f"executor: {goal}" in message.content
-            child_memories.append(memory)
+            child_memories.append(memory._source)
             return await super().select(ctx, device, memory, registry)
 
     class LocalPlanner(ScriptPlanner):
         async def plan(self, ctx, memory):
-            (message,) = await read_memory(memory, ctx)
+            (message,) = await memory.read(ctx)
             assert "planner: read count" in message.content
             self.turn += 1
             if self.turn <= 2:
@@ -481,11 +478,8 @@ async def test_operator_memory_blocks_are_available_to_each_agent(config, monkey
         if planning
         else AgentOperator(selector, memory_blocks=factories)
     )
-    try:
-        with ConfigLoader.override(config):
-            assert (await operator.do(fake_device(), "read count")).success
-    finally:
-        block_registry._installed.cache_clear()
+    with ConfigLoader.override(config):
+        assert (await operator.do(fake_device(), "read count")).success
     if planning:
         first, second = child_memories
         assert first.memory_blocks[0] is not second.memory_blocks[0]
@@ -521,7 +515,7 @@ async def test_typed_planning_uses_untyped_decision_executor_completion(config):
         locates_points = False
 
         async def decide(self, request):
-            schema = request.registry["complete"].metadata.get_parameters_dict()
+            schema = request.registry["complete"]
             assert "output" not in schema["properties"]
             index = next(
                 i
@@ -645,65 +639,9 @@ async def test_reused_sensitive_argument_is_not_saved_to_steps_or_macro(config):
 
 
 @pytest.mark.anyio
-async def test_custom_verification_tool_rejects_nested_read_without_leaking_code(config, caplog):
-    attempted = []
-    reads = []
-
-    class Mail(Extension):
-        default_name = "email"
-        address = None
-
-        @function
-        async def wait_for_code(self) -> str:
-            """Return the synthetic code."""
-            reads.append(True)
-            return "314159"
-
-    mail = Mail()
-
-    @tool
-    async def read_mail() -> str:
-        """Read a code directly from the mailbox extension."""
-        attempted.append(True)
-        return await mail.wait_for_code()
-
-    class Selector(Script):
-        async def select(self, ctx, device, memory, registry):
-            actions = (await ctx.store.get_state()).actions
-            if actions:
-                [action] = actions
-                assert action.action.name == "read_mail" and not action.ok
-                assert all(
-                    "314159" not in (message.content or "")
-                    for message in await read_memory(memory, ctx)
-                )
-            return await super().select(ctx, device, memory, registry)
-
-    phone = fake_device()
-    caplog.set_level(logging.INFO, logger="mobilerun_agents.agent.logs.console")
-    selector = Selector(
-        ("read_mail", {}),
-        ("complete", {"success": False, "message": "Could not read the verification code."}),
-    )
-    with ConfigLoader.override(config):
-        result = await AgentOperator(selector, [read_mail], extensions=[mail]).do(
-            phone, "Read inbox"
-        )
-    assert attempted == [True] and not reads
-    assert not result.success
-    public = result.model_dump_json()
-    assert "314159" not in public and "314-159" not in public
-    evidence = (Path(result.trajectory_path) / "agent.json").read_text()
-    assert "314-159" not in evidence and "314159" not in evidence
-    assert "314-159" not in caplog.text and "314159" not in caplog.text
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["mailbox", "sms"])
 @pytest.mark.parametrize("alias", [False, True])
-async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
-    config, caplog, kind, alias
-):
+async def test_message_reads_use_ordinary_agent_evidence(config, caplog, kind, alias):
     from llama_index.core.llms import ChatMessage, ChatResponse
     from mobilerun_sdk.types.numbers.message_list_response import Item
 
@@ -779,29 +717,152 @@ async def test_sensitive_extension_result_stays_live_not_in_agent_evidence(
     with ConfigLoader.override(config):
         result = await AgentOperator(model, extensions=[extension]).do(phone, "Read a message")
     assert result.success and len(model.requests) == 3
-    assert code not in result.answer
-    [feedback] = [
-        content.removeprefix("Verification codes: ").split(", ")
-        for message in model.requests[1]
-        if (content := message.content or "").startswith("Verification codes: ")
-    ]
-    assert code in feedback and all(candidate.isdecimal() for candidate in feedback)
-    assert all(
-        code not in (message.content or "") for index in (0, 2) for message in model.requests[index]
-    )
-    if kind == "sms":
-        assert all(
-            secret not in (message.content or "")
-            for request in model.requests
-            for message in request
-        )
+    assert code in result.answer
+    assert any(code in (message.content or "") for message in model.requests[1])
     folder = Path(result.trajectory_path)
     evidence = (folder / "agent.json").read_text()
-    assert code not in evidence and not (folder / "memory").exists()
-    assert code not in caplog.text
+    assert code in evidence
+    assert code in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["mailbox", "sms"])
+async def test_framework_code_is_available_for_one_step_only(config, caplog, monkeypatch, kind):
+    from types import SimpleNamespace
+
+    from llama_index.core.llms import ChatMessage, ChatResponse
+    from mobilerun.core.mailbox import CloudMailbox
+    from mobilerun.core.phone_number import CloudPhoneNumber
+
+    from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
+
+    code = "314159"
+
+    async def otp(*args, **kwargs):
+        return SimpleNamespace(data=SimpleNamespace(code=code))
+
+    async def messages(*args, **kwargs):
+        return [
+            SimpleNamespace(
+                id="fixture",
+                direction="inbound",
+                status="received",
+                occurred_at=None,
+                body=f"Your code is {code}",
+                peer_number=None,
+                detected_sender=None,
+            )
+        ]
+
+    if kind == "mailbox":
+        extension = CloudMailbox("fixture")
+        monkeypatch.setattr(extension._mailboxes, "otp", otp)
+        read = "email__wait_for_code"
+    else:
+        extension = CloudPhoneNumber("fixture")
+        monkeypatch.setattr(extension._numbers, "messages", messages)
+        read = "sms__messages"
+
+    class Model(LLMSelector):
+        requests = []
+
+        async def _achat(self, messages, **kwargs):
+            prompt = "\n".join(message.model_dump_json() for message in messages)
+            self.requests.append(prompt)
+            match len(self.requests):
+                case 1:
+                    call = f'<invoke name="{read}"></invoke>'
+                case 2:
+                    if code in prompt:
+                        logging.getLogger("mobilerun_agents.agent.logs.console").debug(
+                            "Fixture selector received %s", code
+                        )
+                        call = f'<invoke name="type"><parameter name="text">{code}</parameter></invoke>'
+                    else:
+                        call = '<invoke name="wait"></invoke>'
+                case _:
+                    call = (
+                        '<invoke name="complete"><parameter name="success">true</parameter>'
+                        '<parameter name="message">Done</parameter></invoke>'
+                    )
+            return ChatResponse(
+                message=ChatMessage(
+                    role="assistant", content=f"<function_calls>{call}</function_calls>"
+                )
+            )
+
+    class CodeDriver(FakeDriver):
+        async def input_text(self, text, **kwargs):
+            assert text == code
+            return await super().input_text(text, **kwargs)
+
+    driver = CodeDriver()
+    model = Model(vision="off")
+    caplog.set_level("DEBUG", logger="mobilerun_agents.agent.logs.console")
+    with ConfigLoader.override(config):
+        result = await AgentOperator(model, extensions=[extension]).do(
+            fake_device(driver=driver), "Type the code from the message"
+        )
+    first, next_step, later = model.requests
+    assert code in next_step
+    assert code not in first and code not in later
+    assert [verb for verb, *_ in driver.calls].count("input_text") == 1
+    assert result.success
+    folder = Path(result.trajectory_path)
+    evidence = (folder / "agent.json").read_text()
+    assert code not in evidence
+    assert code not in caplog.text and "Fixture selector received ***" in caplog.text
     assert code not in (folder / "steps.jsonl").read_text()
-    macro_dir = Path(get_macro_settings().macro_directory) / folder.name
-    assert all(code not in path.read_text() for path in macro_dir.glob("v*.jsonl"))
+
+
+@pytest.mark.anyio
+async def test_custom_selector_history_is_masked_before_the_next_action(config, monkeypatch):
+    from types import SimpleNamespace
+
+    from mobilerun.core.mailbox import CloudMailbox
+
+    from mobilerun_agents.agent.models.selection import ChatTurn
+
+    code = "314159"
+    mailbox = CloudMailbox("fixture")
+
+    async def otp(*args, **kwargs):
+        return SimpleNamespace(data=SimpleNamespace(code=code))
+
+    monkeypatch.setattr(mailbox._mailboxes, "otp", otp)
+    written = []
+
+    @tool
+    async def inspect_history() -> None:
+        """Capture history before the next selection can scrub it."""
+        written.extend(message.content for message in await selector.source.aget_all())
+
+    class Echo(Script):
+        prompts = []
+
+        async def select(self, ctx, device, memory, registry):
+            self.source = memory._source
+            prompt = "\n".join(message.content for message in await memory.read(ctx))
+            self.prompts.append(prompt)
+            selection = await super().select(ctx, device, memory, registry)
+            if selection.calls[0].tool_name == "inspect_history":
+                assert code in prompt
+                selection.chat_turn = ChatTurn(f"User echo: {code}", f"Assistant echo: {code}")
+            return selection
+
+    selector = Echo(
+        ("email__wait_for_code", {}),
+        ("inspect_history", {}),
+        ("complete", {"success": True, "message": "Done"}),
+    )
+    with ConfigLoader.override(config):
+        result = await AgentOperator(selector, tools=[inspect_history], extensions=[mailbox]).do(
+            fake_device(), "Read the fixture code"
+        )
+    assert result.success
+    assert written == ["User echo: ***", "Assistant echo: ***"]
+    assert code not in selector.prompts[-1]
+    assert all(text in selector.prompts[-1] for text in written)
 
 
 @pytest.mark.anyio
@@ -861,7 +922,7 @@ async def test_cancelled_batch_keeps_evidence_for_completed_call(config):
         async def select(self, ctx, device, memory, registry):
             return Selection(
                 calls=[
-                    ToolSelection(tool_id=name, tool_name=name, tool_kwargs={})
+                    SelectedCall(tool_id=name, tool_name=name, tool_kwargs={})
                     for name in ("write_first", "stall")
                 ]
             )
@@ -987,12 +1048,10 @@ async def test_agent_links_only_rows_committed_in_the_tool_task(config, child_ta
 @pytest.mark.anyio
 @pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
 async def test_operator_links_memory_in_agent_json_at_any_log_level(config, caplog, level):
-    from mobilerun_agents.agent.logs.memory import report_memory
-
     class MemorySelector(Script):
         async def select(self, ctx, device, memory, registry):
             if not (await ctx.store.get_state()).actions:
-                report_memory(ctx, memory, await read_memory(memory, ctx))
+                await memory.read(ctx, selector="jev")
             return await super().select(ctx, device, memory, registry)
 
     caplog.set_level(level, logger="mobilerun_agents.agent.logs.console")
@@ -1017,7 +1076,7 @@ async def test_reused_tainted_recorder_omits_first_thought(config, caplog):
         async def select(self, ctx, device, memory, registry):
             return Selection(
                 calls=[
-                    ToolSelection(
+                    SelectedCall(
                         tool_id="done",
                         tool_name="complete",
                         tool_kwargs={"success": True, "message": marker},
@@ -1369,7 +1428,7 @@ async def test_run_memory_closes_after_workflow(
             raise RuntimeError("fixture close failure")
 
     async def stop(memory):
-        used.append(memory)
+        used.append(memory._source)
         started.set()
         try:
             if exit_kind == "failure":
@@ -1384,7 +1443,7 @@ async def test_run_memory_closes_after_workflow(
             await stop(memory)
             return Selection(
                 calls=[
-                    ToolSelection(
+                    SelectedCall(
                         tool_id="complete",
                         tool_name="complete",
                         tool_kwargs={"success": True, "message": "done"},

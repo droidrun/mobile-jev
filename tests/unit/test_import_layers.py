@@ -12,6 +12,9 @@ PREFIX = "mobilerun_agents"
 LAYERS = {
     "agent.operators": 6,
     "agent.workflows.core": 2,
+    "agent.models.turn": 3,
+    "agent.utils.llama_index": 3,
+    "agent.models": 2,
     "agent.events": 3,
     "agent.workflows": 5,
     **dict.fromkeys(

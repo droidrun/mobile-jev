@@ -2,13 +2,13 @@ import asyncio
 import json
 import logging
 from contextlib import AsyncExitStack
+from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from llama_index.core.base.llms.types import ChatMessage, ChatResponse, ImageBlock
 from llama_index.core.memory import Memory
-from llama_index.core.tools import ToolSelection
 from mobilerun.core.extensions import Extension, function
 from mobilerun.core.runs import ActionRecording, recording_scope
 from mobilerun.core.screen import ScreenProvider
@@ -17,6 +17,8 @@ from mobilerun_core import AsyncDevice, NoFocusedInput
 from PIL import Image
 from pydantic import BaseModel, field_validator
 
+from mobilerun_agents.agent.models.selection import SelectedCall, Selection
+from mobilerun_agents.agent.models.turn import PromptImage
 from tests.unit.device_fixtures import FakeDriver, fake_device
 
 
@@ -34,7 +36,7 @@ class Bench(Extension):
 
 
 def call(name, **kwargs):
-    return ToolSelection(tool_id=f"call-{name}", tool_name=name, tool_kwargs=kwargs)
+    return SelectedCall(tool_id=f"call-{name}", tool_name=name, tool_kwargs=kwargs)
 
 
 def complete(**kwargs):
@@ -72,10 +74,7 @@ class Selector:
         self.repairs = []
 
     async def select(self, ctx, device, memory, registry):
-        from mobilerun_agents.agent.action_selector.base import Selection
-        from mobilerun_agents.agent.memory import read_memory
-
-        self.history.append(await read_memory(memory, ctx))
+        self.history.append(await memory.read(ctx))
         state = await ctx.store.get_state()
         self.repairs.append(state.repair)
         self.on_select(state)
@@ -297,7 +296,6 @@ def test_jev_abstention_outcome_keeps_raw_decision_and_choices(
 
 
 def test_abstention_does_not_store_model_images(tmp_path, monkeypatch):
-    from mobilerun_agents.agent.action_selector.base import Selection
 
     class AbstainAfterActions(Selector):
         async def select(self, ctx, device, memory, registry):
@@ -348,7 +346,7 @@ def test_happy_path_renders_last_step_without_persisting_model_image(
     (message,) = selector.history[-1]
     assert message.role == "user"
     assert 'tap({"x": 1, "y": 2}) · ok=true' in message.content
-    assert all(not isinstance(block, ImageBlock) for block in message.blocks)
+    assert all(not isinstance(block, PromptImage) for block in message.blocks)
     assert not any(path.is_file() for path in tmp_path.rglob("*"))
 
 
@@ -368,7 +366,6 @@ def test_action_retains_projection_not_selected_screenshot(tmp_path, monkeypatch
 
 
 def test_abstention_metadata_masks_a_known_value(tmp_path, monkeypatch):
-    from mobilerun_agents.agent.action_selector.base import Selection
     from mobilerun_agents.agent.workflows.core.state import JevAbstention
 
     marker = "fixture-sensitive-abstention"
@@ -533,7 +530,7 @@ def test_sensitive_action_does_not_expose_its_value(tmp_path, monkeypatch, recor
         value not in event.model_dump_json() for event in events if isinstance(event, Selected)
     )
     assert value not in state.model_dump_json()
-    assert value not in "\n".join(message.model_dump_json() for message in selector.history[-1])
+    assert value not in repr([asdict(message) for message in selector.history[-1]])
     if record:
         [steps] = (tmp_path / "runs").glob("*/steps.jsonl")
         assert json.loads(steps.read_text())["args"]["text"] == "***"
@@ -544,7 +541,7 @@ def test_sensitive_action_does_not_expose_its_value(tmp_path, monkeypatch, recor
     assert '"screenshot":' not in state.model_dump_json()
 
 
-def test_verification_code_is_not_in_acted_or_workflow_state(tmp_path, monkeypatch, caplog):
+def test_mailbox_output_is_ordinary_action_feedback(tmp_path, monkeypatch):
     from mobilerun.core.extensions import Extension
 
     from mobilerun_agents.agent.events import Acted
@@ -565,7 +562,7 @@ def test_verification_code_is_not_in_acted_or_workflow_state(tmp_path, monkeypat
         call("type", text=code),
         call("complete", success=True, message=code),
     ]
-    result, state, events, phone, _ = asyncio.run(
+    result, state, events, phone, selector = asyncio.run(
         run(
             tmp_path,
             monkeypatch,
@@ -580,9 +577,9 @@ def test_verification_code_is_not_in_acted_or_workflow_state(tmp_path, monkeypat
     assert result.status.success and [name for name, *_ in phone.calls].count("input_text") == 1
     actions = [event for event in events if isinstance(event, Acted)]
     assert [event.step_ids for event in actions] == [[1], [2], []]
-    assert all(code not in event.action.model_dump_json() for event in actions)
-    assert code not in state.model_dump_json()
-    assert code not in caplog.text
+    assert code in actions[0].action.model_dump_json()
+    assert code in state.model_dump_json()
+    assert code in repr([asdict(message) for message in selector.history[1]])
 
 
 def test_output_schema_is_validated_before_completing(tmp_path, monkeypatch):
@@ -695,7 +692,7 @@ def test_workflow_commits_only_accepted_llm_turns(tmp_path, monkeypatch):
         stored = []
 
         async def select(self, ctx, device, memory, registry):
-            self.stored.append(await memory.aget_all())
+            self.stored.append(await memory._source.aget_all())
             return await super().select(ctx, device, memory, registry)
 
         async def _achat(self, messages, **kwargs):
@@ -728,25 +725,25 @@ def test_workflow_commits_only_accepted_llm_turns(tmp_path, monkeypatch):
     assert "Call exactly one tool" in selector.stored[2][0].content
 
 
-def test_workflow_scrubs_a_newly_learned_code_before_replay(tmp_path, monkeypatch):
+def test_workflow_scrubs_a_newly_registered_secret_before_replay(tmp_path, monkeypatch):
     from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
 
-    code = "739265"
+    secret = "fixture-password"
 
     class Chat(LLMSelector):
         async def select(self, ctx, device, memory, registry):
-            self.memory = memory
+            self.memory = memory._source
             self.redactor = registry.redactor
             return await super().select(ctx, device, memory, registry)
 
         async def _achat(self, messages, **kwargs):
-            if self.redactor.redact(code) == code:
-                thought = f"Found {code}."
+            if self.redactor.redact(secret) == secret:
+                thought = f"Found {secret}."
                 reply = '<invoke name="write"><parameter name="text">learn</parameter></invoke>'
             else:
                 stored = await self.memory.aget_all()
                 assert len(stored) == 2
-                assert all(code not in msg.model_dump_json() for msg in (*stored, *messages))
+                assert all(secret not in msg.model_dump_json() for msg in (*stored, *messages))
                 assert "Found ***." in stored[1].content
                 thought = "Done."
                 reply = (
@@ -768,7 +765,7 @@ def test_workflow_scrubs_a_newly_learned_code_before_replay(tmp_path, monkeypatc
             [],
             [],
             selector=selector,
-            on_write=lambda: selector.redactor.remember_codes(code),
+            on_write=lambda: selector.redactor.remember_sensitive(secret),
         )
     )
     assert result.status.success
@@ -789,8 +786,9 @@ async def test_ollama_default_window_caps_accepted_chat_history(tmp_path, monkey
         history_sizes = []
 
         async def select(self, ctx, device, memory, registry):
-            self.budgets.append(memory.token_limit * memory.chat_history_token_ratio)
-            self.history_sizes.append(len(await memory.aget_all()))
+            source = memory._source
+            self.budgets.append(source.token_limit * source.chat_history_token_ratio)
+            self.history_sizes.append(len(await source.aget_all()))
             return await super().select(ctx, device, memory, registry)
 
         async def _achat(self, messages, **kwargs):
@@ -833,7 +831,7 @@ async def test_context_cap_distinguishes_explicit_window_from_fallback(
         budgets = []
 
         async def select(self, ctx, device, memory, registry):
-            self.budgets.append(memory.token_limit)
+            self.budgets.append(memory._source.token_limit)
             return await super().select(ctx, device, memory, registry)
 
         async def _achat(self, messages, **kwargs):
@@ -1001,7 +999,7 @@ def test_rejected_output_mapping_key_is_kept_in_live_memory_but_not_feedback():
 
     assert not result.success
     assert result.answer == "results.0.counts.*: Input should be a valid integer"
-    history = [message.model_dump_json() for message in selector.history[-1]]
+    history = [message.content for message in selector.history[-1]]
     assert marker in "\n".join(history)
 
 
@@ -1061,7 +1059,7 @@ def test_decision_selector_captures_tree_and_reports_change_as_live_context(tmp_
 
 @pytest.mark.anyio
 async def test_reused_workflow_passes_the_current_registry():
-    from mobilerun_agents.agent.action_selector.base import ActionSelector, Selection
+    from mobilerun_agents.agent.action_selector.base import ActionSelector
     from mobilerun_agents.agent.tools.declarations.decorator import tool
     from mobilerun_agents.agent.tools.registry import ToolRegistry
     from mobilerun_agents.agent.workflows.agent import AgentWorkflow

@@ -16,15 +16,35 @@ class Credential:
     api_key: str = field(repr=False)
 
 
+def key_variables(provider: str) -> tuple[str, ...]:
+    """Environment key names in priority order; local Ollama needs none."""
+    match provider:
+        case "gemini":
+            return ("GOOGLE_API_KEY", "GEMINI_API_KEY")
+        case "grok":
+            return ("XAI_API_KEY",)
+        case "ollama":
+            return ()
+        case _:
+            return (f"{provider.upper()}_API_KEY",)
+
+
+def environment_key_variable(provider: str) -> str | None:
+    return next((name for name in key_variables(provider) if os.environ.get(name)), None)
+
+
 async def resolve(provider: str, api_key: str | None = None) -> Credential:
     provider = store.provider_name(provider)
-    env = "XAI_API_KEY" if provider == "grok" else f"{provider.upper()}_API_KEY"
-    if key := api_key or os.environ.get(env):
-        return Credential(provider, api_key=key)
+    if api_key:
+        return Credential(provider, api_key=api_key)
+    if env := environment_key_variable(provider):
+        return Credential(provider, api_key=os.environ[env])
     saved = store.load(provider)
     if saved:
         return Credential(provider, saved.api_key)
+    variables = key_variables(provider)
+    hint = f" or set {' or '.join(variables)}" if variables else ""
     raise CredentialMissing(
-        f"No API key for {provider}: pass api_key or set {env}. "
+        f"No API key for {provider}: pass api_key{hint}. "
         "You can also save a key with `mobilerun agent providers add`."
     )

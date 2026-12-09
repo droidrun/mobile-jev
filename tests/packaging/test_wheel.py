@@ -1,5 +1,5 @@
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import pytest
@@ -76,6 +76,12 @@ def test_actual_wheel_and_sdist_resources(tmp_path):
     for directory in (direct, rebuilt):
         wheel = next(directory.glob("*.whl"))
         names = set(mod.validate_wheel(wheel))
+        assert all(
+            not PurePosixPath(name).is_absolute()
+            and ".." not in PurePosixPath(name).parts
+            and "\\" not in name
+            for name in names
+        )
         packaged = {name for name in names if name.startswith("mobilerun_agents/")}
         assert {name.split("/")[1] for name in packaged} == {
             "agent",

@@ -1,6 +1,5 @@
 """Store provider credentials separately from profiles and setups."""
 
-import os
 import sys
 
 import click
@@ -8,26 +7,9 @@ from mobilerun.cli.base import menu
 from prompt_toolkit import PromptSession
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
-from mobilerun_agents.agent.action_selector.llm.models import MODELS
-from mobilerun_agents.agent.auth import oauth, store
-from mobilerun_agents.config.user_config import PROVIDER_KINDS
+from mobilerun_agents.agent.auth import environment_key_variable, key_variables, oauth, store
 
 from .configuration import PROVIDERS, pick
-
-
-def _key_variable(provider: str) -> str | None:
-    return (
-        f"{provider.upper()}_API_KEY"
-        if PROVIDER_KINDS[provider] == "decision"
-        else MODELS[provider].env_var
-    )
-
-
-def _environment(provider: str) -> str | None:
-    env = _key_variable(provider)
-    if env and os.environ.get(env):
-        return env
-    return "GEMINI_API_KEY" if provider == "gemini" and os.environ.get("GEMINI_API_KEY") else None
 
 
 def _read_secret() -> str:
@@ -62,7 +44,7 @@ def add(provider: str | None, api_key_stdin: bool) -> None:
         except (click.Abort, EOFError, KeyboardInterrupt):
             click.echo("Cancelled.")
             return
-    env = _key_variable(provider)
+    env = next(iter(key_variables(provider)), None)
     if api_key_stdin:
         if env is None or sys.stdin.isatty():
             raise click.UsageError("Pipe a key to stdin for a provider requiring an API key.")
@@ -71,7 +53,7 @@ def add(provider: str | None, api_key_stdin: bool) -> None:
         click.echo(f"{provider} does not require an API key.")
         return
     elif not menu.is_interactive():
-        if _environment(provider) or provider in store.list_providers():
+        if environment_key_variable(provider) or provider in store.list_providers():
             click.echo(f"Credentials available for {provider}.")
             return
         raise click.UsageError(f"Set {env} or use --api-key-stdin.")
@@ -79,7 +61,7 @@ def add(provider: str | None, api_key_stdin: bool) -> None:
         methods = ["API key"]
         if provider == "openrouter":
             methods.append("Sign in with browser")
-        if _environment(provider) or provider in store.list_providers():
+        if environment_key_variable(provider) or provider in store.list_providers():
             methods.insert(0, "Use existing key")
         try:
             method = pick("Authentication", methods)
@@ -100,7 +82,7 @@ def add(provider: str | None, api_key_stdin: bool) -> None:
         raise click.UsageError("API key cannot be empty.")
     store.save_key(provider, key)
     click.echo(f"API key saved for {provider}.")
-    if existing_env := _environment(provider):
+    if existing_env := environment_key_variable(provider):
         click.echo(f"{existing_env} takes precedence during runs.")
 
 
@@ -115,11 +97,11 @@ def list_providers() -> None:
 
 
 def _status(name: str, saved: set[str]) -> str:
-    if env := _environment(name):
+    if env := environment_key_variable(name):
         return f"{env} set"
     if name in saved:
         return "key saved"
-    return "no key" if _key_variable(name) else "local (no key required)"
+    return "no key" if key_variables(name) else "local (no key required)"
 
 
 @providers.command()

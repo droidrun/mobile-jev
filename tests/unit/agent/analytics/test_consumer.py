@@ -8,6 +8,31 @@ from mobilerun_agents.agent.analytics import consumer
 from mobilerun_agents.config.user_config import TelemetryConfig
 
 
+def test_identity_uses_framework_config_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        consumer,
+        "get_settings",
+        lambda: type("Settings", (), {"MOBILERUN_USER_CONFIG_DIR": tmp_path})(),
+        raising=False,
+    )
+    identity = consumer._identity()
+    assert (tmp_path / "user_id").read_text() == identity
+
+
+def test_identity_migrates_legacy_id_once(monkeypatch, tmp_path):
+    legacy = tmp_path / "home" / ".droidrun" / "user_id"
+    legacy.parent.mkdir()
+    original = "15fd48bb-266e-4902-b0f6-ba744c052246"
+    legacy.write_text(original + "\n")
+    current = tmp_path / "config" / "user_id"
+    monkeypatch.setattr(consumer, "_identity_path", lambda: current)
+
+    assert consumer._identity() == original
+    assert current.read_text() == original
+    legacy.write_text("bef09882-de28-4749-a042-5592d38992ab")
+    assert consumer._identity() == original
+
+
 def test_visits_and_outcome_share_run_and_anonymous_identity(monkeypatch, tmp_path):
     client = Mock()
     monkeypatch.setattr(consumer, "_client", lambda: client)

@@ -9,6 +9,8 @@ from llama_index.core.base.llms.types import ImageBlock, TextBlock
 from llama_index.core.llms import ChatMessage
 from llama_index.core.memory import InsertMethod, Memory, StaticMemoryBlock
 from llama_index.core.tools import ToolSelection
+from mobilerun.addons.plugins import load_entry as framework_load_entry
+from mobilerun.errors import PluginAPIVersionError
 from mobilerun.models.context import ContextItem
 from mobilerun.models.recording import Fingerprint
 from mobilerun.models.screen import ProjectedElement, ScreenView
@@ -564,9 +566,46 @@ def installed_blocks(monkeypatch):
         return entries
 
     monkeypatch.setattr(metadata, "entry_points", entry_points)
-    registry._installed.cache_clear()
+    monkeypatch.setattr(registry.plugins, "load_entry", lambda entry: entry.load())
     yield entries, queries
-    registry._installed.cache_clear()
+
+
+def test_unconfigured_broken_memory_plugin_is_not_loaded(installed_blocks):
+    entries, _ = installed_blocks
+    broken = Mock(side_effect=ImportError("broken plugin"))
+    entries.append(SimpleNamespace(name="broken", value="shop.blocks:broken", load=broken))
+    RunMemory.for_executor(MobileConfig(), "android")
+    broken.assert_not_called()
+
+
+def test_memory_plugin_rejects_incompatible_api_version(installed_blocks, monkeypatch, tmp_path):
+    from mobilerun_agents.agent.memory import registry
+
+    entries, _ = installed_blocks
+    (tmp_path / "incompatible_memory.py").write_text("PLUGIN_API_VERSION = 999\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    entries.append(
+        metadata.EntryPoint(
+            name="price_watch", value="incompatible_memory:factory", group="mobilerun.memory_blocks"
+        )
+    )
+    monkeypatch.setattr(registry.plugins, "load_entry", framework_load_entry)
+    config = MobileConfig(memory={"executor": {"blocks": ["price_watch"]}})
+    with pytest.raises(PluginAPIVersionError, match="(?i)plugin.*api.*999"):
+        RunMemory.for_executor(config, "android")
+
+
+def test_memory_plugin_load_failure_is_not_cached(installed_blocks):
+    entries, _ = installed_blocks
+    load = Mock(side_effect=[ImportError("temporary"), lambda _: GoalBlock()])
+    entries.append(SimpleNamespace(name="goal_plugin", value="shop.blocks:goal", load=load))
+    config = MobileConfig(memory={"executor": {"blocks": ["goal_plugin"]}})
+    with pytest.raises(ValueError, match="Cannot load"):
+        RunMemory.for_executor(config, "android")
+    # A second load reaches the factory rather than reusing the first error.
+    with pytest.raises(ValueError, match="returned a block named"):
+        RunMemory.for_executor(config, "android")
+    assert load.call_count == 2
 
 
 @pytest.mark.anyio
@@ -611,8 +650,8 @@ async def test_entry_point_block_renders_state_in_configured_order(installed_blo
             await memory.aclose()
     assert len(contexts) == 2 and contexts[0].config is config
     assert (contexts[0].agent, contexts[0].platform) == ("executor", "ios")
-    assert queries == ["mobilerun.memory_blocks"]
-    load.assert_called_once_with()
+    assert queries == ["mobilerun.memory_blocks"] * 2
+    assert load.call_count == 2
 
 
 @pytest.mark.anyio
@@ -649,8 +688,8 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
             assert await note("  Compare the same edition  ") == "Note saved."
             assert await note("Compare the same edition") == "Note already saved."
             assert await note("   ") == "No note saved: text is empty."
-            registry.redactor.remember_codes("463729")
-            assert await note("private code: 463 729") == "Note saved."
+            registry.redactor.remember_sensitive("fixture-password")
+            assert await note("private password: fixture-password") == "Note saved."
             saved = await ctx.store.get_state()
             expected = ["Compare the same edition", "***"]
             if role == "planner":
@@ -659,7 +698,7 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
             (message,) = await memory.aget(state=saved)
             assert "<notes>" in message.content
             assert message.content.count("Compare the same edition") == 1
-            assert "463 729" not in message.content
+            assert "fixture-password" not in message.content
         else:
             (message,) = await memory.aget(state=state)
             assert "<notes>" not in message.content

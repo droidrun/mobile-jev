@@ -11,8 +11,8 @@ from mobilerun.models.screen import ScreenView
 from mobilerun_agents.agent.action_selector import LlamaIndexLLMSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.action_selector.llm.factory import build_llm
-from mobilerun_agents.agent.action_selector.llm.models import MODELS
 from mobilerun_agents.agent.action_selector.loader import default_setup
+from mobilerun_agents.agent.auth import key_variables
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
 from mobilerun_agents.config.loader import ConfigLoader
@@ -28,7 +28,7 @@ def _turn(goal="Test"):
 
 
 def configured_selector(monkeypatch, provider, model):
-    monkeypatch.setenv(MODELS[provider].env_var, "fake")
+    monkeypatch.setenv(key_variables(provider)[0], "fake")
     config = MobileConfig()
     config.profiles["default"] = LLMProfile(provider=provider, model=model)
     with ConfigLoader.override(config):

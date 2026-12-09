@@ -5,13 +5,12 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, replace
-from inspect import getattr_static, isfunction
+from inspect import isfunction
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
-from llama_index.core.tools import BaseTool, ToolSelection
-from mobilerun.core.credentials import CredentialProvider
+from llama_index.core.tools import BaseTool
 from mobilerun.core.extensions import (
     Extension,
     ToolArgumentsError,
@@ -25,11 +24,11 @@ from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
 from mobilerun.models.context import JSONValue
 from mobilerun.utils.codes import verification_read_codes
-from mobilerun.utils.credentials.masking import CredentialMasks
 from mobilerun.utils.redaction import Redactor, mask_step_args, secret_scope
 from mobilerun_core import AsyncDevice, StaleElement
 from pydantic import BaseModel, ValidationError
 
+from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen, StepSnapshot
 from mobilerun_agents.agent.workflows.core.utils.targets.action import ActionTarget
 from mobilerun_agents.config.user_config import DecisionConfig, ToolsConfig
@@ -42,24 +41,15 @@ from .helpers.coordinates import CoordinateError, check_point, coordinate_pairs
 from .helpers.elements import tap_eligible
 from .helpers.errors import tool_error_summary
 from .models.results import ActionResult, Completion
-from .projections.entry import ToolEntry, VerificationRead, VerificationRole
+from .projections.entry import ToolEntry
 from .utils.naming.alias import model_name
 from .utils.privacy.values import sensitive_values
-
-_VERIFICATION_CONTRACTS: tuple[tuple[VerificationRole, type[Mailbox] | type[PhoneNumber]], ...] = (
-    ("mailbox", Mailbox),
-    ("phone_number", PhoneNumber),
-)
-_VERIFICATION_READS = frozenset(
-    {"wait_for_code", "messages", "emails", "read", "read_message", "list_messages", "inbox"}
-)
-_MISSING = object()
 
 
 @dataclass
 class _RunPrivacy:
-    feedback: list[str] = field(default_factory=list, repr=False)
     sensitive_seen: bool = False
+    next_codes: list[str] = field(default_factory=list, repr=False)
 
 
 @dataclass(frozen=True)
@@ -73,8 +63,7 @@ class ToolRegistry:
     recorder: ActionRecording | None = field(repr=False, compare=False)
     redactor: Redactor = field(repr=False, compare=False)
     _members: tuple[ToolEntry, ...] = field(repr=False)
-    _verification_names: frozenset[str] = field(repr=False)
-    _outbound_names: frozenset[str] = field(repr=False)
+    _blocked_sends: frozenset[str] = field(repr=False)
     by_name: Mapping[str, BaseTool] = field(init=False, repr=False)
     _entries: Mapping[str, ToolEntry] = field(init=False, repr=False)
     _privacy: _RunPrivacy = field(default_factory=_RunPrivacy, repr=False, compare=False)
@@ -105,58 +94,22 @@ class ToolRegistry:
         owners = {extension.name: extension for extension in extensions}
         if len(owners) != len(extensions):
             raise ValueError("Duplicate registry extension namespace")
-        reads: dict[str, VerificationRead] = {}
-        outbound_names: set[str] = set()
+        sends: set[str] = set()
         for owner in owners.values():
-            if isinstance(owner, CredentialProvider):
-                target = owner.device
-                if target is not None and target is not device:
-                    raise ValueError("Credential provider is bound to a different device")
-            owner_type = type(owner)
-            for role, contract in _VERIFICATION_CONTRACTS:
-                # The compiler binds class methods even when the instance shadows them.
-                if not all(
-                    (
-                        isfunction(method := getattr_static(owner_type, name, None))
-                        or (
-                            isinstance(method, (staticmethod, classmethod))
-                            and callable(method.__func__)
-                        )
-                        if isfunction(getattr_static(contract, name, None))
-                        else getattr_static(owner, name, _MISSING) is not _MISSING
-                    )
-                    for name in contract.__abstractmethods__
-                ):
-                    continue
-                # Protect canonical public names and declarations of protected Python methods.
-                outbound_names.add(f"{owner.name}.send")
-                reads.update(
-                    (f"{owner.name}.{method}", VerificationRead(role, method))
-                    for method in _VERIFICATION_READS
-                )
-                for method in _VERIFICATION_READS | {"send"}:
-                    operation = getattr_static(owner_type, method, None)
-                    if not isfunction(operation):
-                        continue
-                    declaration = get_function_declaration(operation)
-                    if declaration is None:
-                        continue
-                    canonical = f"{owner.name}.{declaration.name}"
-                    if method == "send":
-                        outbound_names.add(canonical)
-                    else:
-                        reads[canonical] = VerificationRead(role, method)
-                break
+            if not isinstance(owner, (Mailbox, PhoneNumber)):
+                continue
+            sends.add(f"{owner.name}.send")
+            # Nested calls can reach an overridden declaration through super().
+            for base in type(owner).__mro__:
+                send = vars(base).get("send")
+                if isfunction(send) and (decl := get_function_declaration(send)) is not None:
+                    sends.add(f"{owner.name}.{decl.name}")
         entries = list(ToolEntry.native(device, screen, native_names))
         for member in compile_tools(extensions):
             canonical = member.canonical_name
-            if canonical in outbound_names:
-                continue  # Outbound messages require explicit host billing policy.
-            entries.append(
-                ToolEntry.from_extension(
-                    member, owners[canonical.partition(".")[0]], reads.get(canonical)
-                )
-            )
+            if canonical in sends:
+                continue
+            entries.append(ToolEntry.from_extension(member, owners[canonical.partition(".")[0]]))
         entries.extend(ToolEntry.from_local(member, output_model) for member in tools)
         if not any(member.function.__name__ == "complete" for member in tools):
             entries.append(ToolEntry.from_local(complete, output_model))
@@ -168,8 +121,7 @@ class ToolRegistry:
             recorder,
             redactor if redactor is not None else Redactor(),
             tuple(entries),
-            frozenset(reads),
-            frozenset(outbound_names),
+            frozenset(sends),
         )
 
     def __post_init__(self) -> None:
@@ -251,7 +203,7 @@ class ToolRegistry:
             ),
         )
 
-    def validate(self, call: ToolSelection) -> str | None:
+    def validate(self, call: SelectedCall) -> str | None:
         """Check arguments without dispatching a tool or writing evidence."""
         name = call.tool_name
         entry = self._entries.get(name)
@@ -272,7 +224,7 @@ class ToolRegistry:
             return self.redactor.redact(f"Invalid arguments for {name}: {detail}")
         return None
 
-    def resolve(self, call: ToolSelection) -> ToolSelection:
+    def resolve(self, call: SelectedCall) -> SelectedCall:
         """Keep the call ID and resolve its model-facing alias for the action trace."""
         entry = self._entries.get(call.tool_name)
         if entry is None:
@@ -283,7 +235,7 @@ class ToolRegistry:
             change["tool_kwargs"] = {"seconds": self.config.wait_duration}
         return call.model_copy(update=change)
 
-    def _secrets(self, call: ToolSelection, entry: ToolEntry | None) -> tuple[str, ...]:
+    def _secrets(self, call: SelectedCall, entry: ToolEntry | None) -> tuple[str, ...]:
         return (
             tuple(
                 value
@@ -295,15 +247,15 @@ class ToolRegistry:
             else ()
         )
 
-    def _safe_arguments(self, call: ToolSelection, entry: ToolEntry | None) -> dict[str, JSONValue]:
+    def _safe_arguments(self, call: SelectedCall, entry: ToolEntry | None) -> dict[str, JSONValue]:
         sensitive = entry.tool.metadata.sensitive_parameters if entry is not None else ()
         return mask_step_args(
             {key: "***" if key in sensitive else value for key, value in call.tool_kwargs.items()}
         )
 
     def redact_selection(
-        self, calls: list[ToolSelection], thought: str | None
-    ) -> tuple[list[ToolSelection], str | None]:
+        self, calls: list[SelectedCall], thought: str | None
+    ) -> tuple[list[SelectedCall], str | None]:
         """Redact trace and event copies without modifying dispatched inputs."""
         secrets = tuple(
             secret
@@ -325,13 +277,11 @@ class ToolRegistry:
             ]
             return safe_calls, masks.redact(thought) if thought is not None else None
 
-    def take_verification_feedback(self) -> list[str]:
-        """Drain raw codes for the next selector only, never workflow state."""
-        feedback = self._privacy.feedback[:]
-        self._privacy.feedback.clear()
-        return feedback
+    def take_next_codes(self) -> list[str]:
+        codes, self._privacy.next_codes = self._privacy.next_codes, []
+        return codes
 
-    async def execute(self, call: ToolSelection, ctx: RunContext) -> object:
+    async def execute(self, call: SelectedCall, ctx: RunContext) -> object:
         entry = self._entries.get(call.tool_name)
         if entry is None:
             raise ValueError("Unavailable tool")
@@ -343,18 +293,12 @@ class ToolRegistry:
             self.redactor.mark_sensitive()
 
         def guard(info: ToolCallInfo) -> None:
-            name = info.canonical_name
-            if name in self._outbound_names:
+            if info.canonical_name in self._blocked_sends:
                 raise ValueError("Sending messages requires host authorization")
-            if name in self._verification_names and (
-                entry.verification_read is None or name != entry.tool.metadata.canonical_name
-            ):
-                raise ValueError("Verification reads must be selected directly")
 
         with (
             secret_scope(redactor=self.redactor),
             tool_dispatch_guard(guard),
-            CredentialMasks.scope(redactor=self.redactor),
         ):
             if entry.extension is not None:
                 return await self._invoke_extension(entry, call)
@@ -368,7 +312,7 @@ class ToolRegistry:
                 return self._safe_result(await entry.local.invoke(ctx, self.device, parsed))
             return await self._invoke_native(entry.tool.metadata.canonical_name, ctx, dict(parsed))
 
-    async def _invoke_extension(self, entry: ToolEntry, call: ToolSelection) -> ActionResult:
+    async def _invoke_extension(self, entry: ToolEntry, call: SelectedCall) -> ActionResult:
         member = entry.extension
         assert member is not None
 
@@ -392,27 +336,17 @@ class ToolRegistry:
                         self.recorder.extension_call(name, arguments)
                     )
                 result = await member.invoke(call.tool_kwargs)
-                codes = (
-                    tuple(dict.fromkeys(verification_read_codes(*entry.verification_read, result)))
-                    if entry.verification_read is not None
-                    else ()
-                )
-                self.redactor.remember_codes(*codes)
                 if receipt is not None:
                     receipt.set_result(False if result is False else None)
-            if codes:
-                self._privacy.feedback.append("Verification codes: " + ", ".join(codes))
-            if entry.verification_read is not None:
-                return ActionResult(
-                    result is not False,
-                    (
-                        "Verification details supplied to the next selector."
-                        if codes
-                        else "No verification code returned."
-                    ),
-                )
             if entry.sensitive:
                 return ActionResult(result is not False, call.tool_name)
+            if entry.code_source is not None:
+                method = member.canonical_name.partition(".")[2]
+                self._privacy.next_codes.extend(
+                    code
+                    for code in verification_read_codes(entry.code_source, method, result)
+                    if self.redactor.redact(code) != code
+                )
             return self._summary(call.tool_name, result)
         except Exception as error:
             return ActionResult(False, self.redactor.redact(tool_error_summary(error)))

@@ -15,7 +15,7 @@ to the phone or close the phone.
 | [`declarations/`](declarations/README.md) | Run-local `@tool` and typed completion. |
 | [`models/`](models/README.md) | Tool metadata and results. |
 | [`projections/`](projections/README.md) | Native allow-list, argument validation and LlamaIndex adapters. |
-| `registry.py` | Construct a run catalog with `ToolRegistry.from_tools()`; dispatch calls and scope verification results. |
+| `registry.py` | Construct a run catalog with `ToolRegistry.from_tools()` and dispatch calls. |
 | [`utils/`](utils/README.md) | Schema, aliases and sensitive argument helpers. |
 | `atomic/` | Finite selector choices for native and run-local tools. The registry compiles framework atomics. |
 | `helpers/` | Coordinate validation, screen labels, and safe error rendering. |
@@ -41,9 +41,7 @@ to the phone or close the phone.
   aliases) and mask sensitive arguments. Replayable atomic aliases record the canonical
   name and masked bindings with their input keys; aliases with opaque or sensitive
   bindings remain audit-only.
-  Native operations go straight through core hooks. The fresh codes
-  returned by `take_verification_feedback()` are only for the next selector and must not
-  enter workflow state or records.
+  Native operations go straight through core hooks.
 - For tests, pass `native_names={"tap"}` or `native_names=()` to narrow the native
   allow-list without swapping in a fake registry. Completion remains available.
 
