@@ -92,8 +92,9 @@ def test_imports_historic_shapes_once(legacy, caplog):
         assert config.agent.streaming is config.agent.parallel_tools is False
         assert config.agent.system_prompt == "assets/prompts/fast_agent/system.jinja2"
         assert config.agent.decision.system_prompt == "assets/prompts/decision/system.jinja2"
-        assert config.analytics.enabled is config.recording.enabled is False
-        assert config.tracing.langfuse_secret_key == "SENTINEL_SECRET"
+        assert config.recording.enabled is False
+        assert config.tracing.langfuse_secret_key.get_secret_value() == "SENTINEL_SECRET"
+        assert "SENTINEL_SECRET" not in config.model_dump_json()
         assert config.tools.exclude is None and config.tools.wait_duration == 2
         assert list(config.profiles) == ["fast_agent"]
         assert config.profiles["fast_agent"].provider == "gemini"
@@ -107,7 +108,6 @@ def test_imports_historic_shapes_once(legacy, caplog):
             "setups",
             "default_setup",
             "tools",
-            "analytics",
             "tracing",
             "recording",
         }
@@ -152,7 +152,7 @@ def test_populated_or_explicit_agent_file_is_not_replaced(tmp_path, monkeypatch)
     write_source({"telemetry": {"enabled": False}})
     explicit = tmp_path / "explicit.yaml"
     explicit.write_text("{}\n")
-    assert ConfigLoader.load(str(explicit)).analytics.enabled is True
+    assert ConfigLoader.load(str(explicit)).recording.enabled is True
     destination = ConfigLoader.get_user_config_path()
     destination.write_text("# keep this\nagent: {max_steps: 7}\n")
 

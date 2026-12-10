@@ -4,7 +4,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
-from mobilerun.utils.redaction import Redactor
 from opentelemetry.context import Context, attach, detach
 from opentelemetry.trace import get_current_span
 
@@ -13,20 +12,16 @@ from mobilerun_agents.config.user_config import TracingConfig
 from .traces.pipeline import TracePipeline
 from .traces.run import RunTrace
 from .traces.state import active
-from .traces.state import redactor as run_redactor
 
 _log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def trace_run(
-    config: TracingConfig, run_id: str, redactor: Redactor | None = None
-) -> AsyncIterator[RunTrace]:
+async def trace_run(config: TracingConfig, run_id: str) -> AsyncIterator[RunTrace]:
     """Enter before scheduling workflow.run(); exit after draining and awaiting its handler."""
     async with AsyncExitStack() as scope:
         token = active.set(False)
         scope.callback(active.reset, token)
-        scope.callback(run_redactor.reset, run_redactor.set(redactor))
         run = RunTrace(None)
         if config.enabled:
             try:

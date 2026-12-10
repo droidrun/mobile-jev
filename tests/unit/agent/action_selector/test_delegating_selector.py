@@ -9,9 +9,8 @@ from mobilerun_agents.agent.models.selection import SelectedCall
 from mobilerun_agents.agent.operators import AgentOperator
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.agent.workflows.core.snapshot import StepSnapshot
-from mobilerun_agents.agent.workflows.core.state import AgentState
 from mobilerun_agents.config.loader import ConfigLoader
-from mobilerun_agents.config.user_config import MobileConfig, TelemetryConfig, ToolsConfig
+from mobilerun_agents.config.user_config import MobileConfig, ToolsConfig
 from mobilerun_agents.errors import SelectorCannotServe
 from tests.unit.agent.action_selector.fixtures import Turn
 from tests.unit.device_fixtures import fake_device
@@ -126,28 +125,6 @@ async def test_explicit_option_calls_delegate_but_completion_is_jevs():
     assert len(delegate.calls) == 1
 
 
-@pytest.mark.anyio
-async def test_delegate_intent_never_persists_or_forwards_a_registered_secret():
-    turn = _turn()
-    secret = "fixture-password"
-    turn.registry.redactor.remember_sensitive(secret)
-    model = Model(("delegate", 0.9), ("wait", 0.9))
-    delegate = Stub(Selection(calls=[pick("wait")], thought=f"The password is {secret}."))
-    selector = DelegatingSelector(DecisionSelector(model, "off"), delegate)
-
-    await turn.select(selector)
-    serialized = turn.state.model_dump_json()
-    restored = _turn()
-    restored.state = AgentState.model_validate_json(serialized)
-    restored.observe(turn.state.current)
-    await restored.select(selector)
-
-    persisted = secret in serialized
-    assert not persisted, "Sensitive value persisted in workflow state"
-    redacted = model.requests[1].intent == "The password is ***."
-    assert redacted, "Primary selector did not receive the masked intent"
-
-
 @pytest.mark.parametrize(
     "calls", [[pick("delegate", unexpected=True)], [pick("delegate"), pick("wait")]]
 )
@@ -227,7 +204,7 @@ async def test_bare_selector_rejects_typed_output_before_asking_model():
 async def test_agent_operator_surfaces_bare_selector_typed_output_error():
     operator = AgentOperator(selector=DecisionSelector(Model(("wait", 0.9)), "off"))
     async with fake_device() as device:
-        with ConfigLoader.override(MobileConfig(analytics=TelemetryConfig(enabled=False))):
+        with ConfigLoader.override(MobileConfig()):
             with pytest.raises(
                 SelectorCannotServe, match="typed output.*LLM selector or a delegate"
             ):

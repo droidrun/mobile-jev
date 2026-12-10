@@ -76,7 +76,7 @@ async def test_operator_registry_describes_explicit_extension_tools():
     assert result.success and "ready" in result.summary
 
 
-async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch, tmp_path):
+async def test_credential_screen_remains_visible_and_later_taps_still_work(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILERUN_RUN_SETTLE_SECONDS", "0")
     canary = "fixture-vault-value"
 
@@ -93,7 +93,7 @@ async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch
             return True
 
         async def _achat(self, messages, **kwargs):
-            assert not any(canary in (message.content or "") for message in messages)
+            assert any(canary in (message.content or "") for message in messages)
             assert "2." in messages[-1].content
             assert {"tap", "tap_element"} <= {tool.metadata.get_name() for tool in kwargs["tools"]}
 
@@ -113,7 +113,7 @@ async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch
         return [ContextItem("vault", "echo", {"nested": [{canary: canary}]})]
 
     async with ScreenRecording(phone, runs_dir=tmp_path) as recorder:
-        screen = StepScreen(ScreenProvider(phone, redactor=recorder.redactor))
+        screen = StepScreen(ScreenProvider(phone))
         registry = ToolRegistry.from_tools(
             phone,
             (),
@@ -123,7 +123,7 @@ async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch
             extensions=(vault,),
             native_names={"tap", "tap_element"},
         )
-        session = RunSession(phone, screen, registry, recorder, recorder.redactor, context)
+        session = RunSession(phone, screen, registry, recorder, context)
         turn = device_turn(phone, await screen.observe(), registry)
         name = next(name for name in registry.by_name if "type_secret_example" in name)
         with recorder.collect_steps() as ids:
@@ -137,11 +137,8 @@ async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch
         point = await execute_tool(turn, "tap", x=65, y=105)
         assert indexed.success, indexed.summary
         assert point.success, point.summary
-        assert not any(
-            canary in value for value in (snapshot.model_dump_json(), snapshot.ui.formatted_text)
-        )
-        masked_ui = ScreenView(formatted_text="***", focused_text="***").model_dump(mode="json")
-        assert json.loads(turn.state.model_dump_json())["current"]["ui"] == masked_ui
+        assert canary in snapshot.ui.formatted_text
+        assert snapshot.device_context
         await turn.select(Chat())
         recorder.finish("succeeded")
     rows = (recorder.run_dir / "steps.jsonl").read_text()
@@ -152,7 +149,8 @@ async def test_credential_mask_survives_after_capture_and_later_taps(monkeypatch
     assert indexed_row["args"] == {"x": 60, "y": 100}
     assert point_row["args"] == {"x": 65, "y": 105}
     evidence = row["screens"]["after"]
-    assert json.loads((recorder.run_dir / evidence["json"]).read_text())["ui"] == "***"
+    # Explicit ScreenRecording still writes device evidence outside model state.
+    assert (recorder.run_dir / evidence["json"]).exists()
     assert (recorder.run_dir / evidence["png"]).exists()
     assert [name for name, _, _ in driver.calls].count("input_text") == 1
     assert [args for name, args, _ in driver.calls if name == "tap"] == [(60, 100), (65, 105)]

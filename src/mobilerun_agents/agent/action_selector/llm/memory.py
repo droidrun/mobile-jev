@@ -4,7 +4,6 @@ from typing import Literal
 
 from llama_index.core.llms import ChatMessage, ImageBlock, TextBlock
 from llama_index.core.memory import Memory
-from mobilerun.utils.redaction import redact
 
 from mobilerun_agents.agent.logs.memory import report_memory
 from mobilerun_agents.agent.memory import read_memory
@@ -20,9 +19,8 @@ from mobilerun_agents.agent.workflows.core.state import AgentState, PlanningStat
 
 
 class LlamaIndexPromptMemory:
-    def __init__(self, source: Memory, next_codes: list[str] | None = None) -> None:
+    def __init__(self, source: Memory) -> None:
         self._source = source
-        self._next_codes = next_codes
 
     async def read(
         self,
@@ -56,16 +54,13 @@ class LlamaIndexPromptMemory:
                     case _ if vision:
                         blocks.append(PromptAttachment(NATIVE_BLOCK_FORMAT, block.model_dump()))
             prompt.append(PromptMessage(message.role.value, tuple(blocks)))
-        if self._next_codes:
-            codes = ", ".join(dict.fromkeys(self._next_codes))
-            prompt.append(PromptMessage("user", (f"Verification codes: {codes}",)))
         return prompt
 
     async def commit(self, turn: ChatTurn, *, enforce_budget: bool) -> None:
         # LlamaIndex retains a single oversized turn by design. Don't admit
         # one when the model has a known context limit.
         source = self._source
-        user, assistant = redact(turn.user), redact(turn.assistant)
+        user, assistant = turn.user, turn.assistant
         if enforce_budget and (
             len(source.tokenizer_fn(user)) + len(source.tokenizer_fn(assistant))
             > source.token_limit * source.chat_history_token_ratio

@@ -11,6 +11,8 @@
 - `tracing.py` — scopes OpenInference tracing to one run.
 - [`traces/`](traces/README.md) — pipeline construction, sampling and span privacy.
 
-**Examples:** `analytics = RunAnalytics(config.analytics, run_id)`; `analytics.on_observe(package, activity, step)` tracks package and activity changes when enabled. End the run with `await analytics.finish(success, steps)`.
+**Examples:** `analytics = RunAnalytics(run_id, goal=goal, planner_llm=planner_llm, selector_llm=selector_llm, tools=tools, max_steps=max_steps, timeout=timeout, planner_vision=planner_vision, selector_vision=selector_vision, planning=planning, config=config)`; `analytics.on_observe(package, activity, step)` tracks package and activity changes when enabled. End the run with `await analytics.finish(success, steps)`.
 
-**Depends on / used by:** Uses agent and base telemetry settings. The operator forwards package, activity and step data and closes telemetry at the end of a run.
+**Events:** `run_started` sends the raw goal text, model and vision roles, offered tool names, step limit, timeout, planning mode, tracing state and custom-prompt indicators. `app_visited` sends package, activity and step; `run_finished` sends success, step and unique-visit counts, but not the completion reason. Each includes the run ID.
+
+**Depends on / used by:** Delegates to `mobilerun.telemetry`. Set `DO_NOT_TRACK=1` to opt out, including sending the goal text.

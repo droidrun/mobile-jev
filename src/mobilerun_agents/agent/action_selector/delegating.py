@@ -80,7 +80,6 @@ class DelegatingSelector(ActionSelector):
                 render_prompt("assets/prompts/delegate/invalid.jinja2", kind="recursive")
             )
         if selection.thought and selection.thought.strip():
-            _, safe_thought = registry.redact_selection(selection.calls, selection.thought)
             async with ctx.store.edit_state() as state:
-                state.delegate_intent = (safe_thought or "").strip()
+                state.delegate_intent = selection.thought.strip()
         return selection

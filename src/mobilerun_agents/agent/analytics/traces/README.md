@@ -10,7 +10,7 @@
 - `processor.py` — Sanitizes completed spans.
 - `run.py` — Run outcome attributes.
 - `sampler.py` — Samples only opted-in tasks.
-- `state.py` — Task-local sampling and redaction state.
+- `state.py` — Task-local sampling state.
 
 
 **Examples:** See the [parent package](../README.md) for usage.

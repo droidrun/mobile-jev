@@ -14,7 +14,6 @@ from mobilerun.core.screen import ScreenProvider
 from mobilerun.macro import MacroError, build_macro
 from mobilerun.models.recording import RunStatus, RunStep
 from mobilerun.models.results import ExecutionResult
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import AsyncDevice
 from pydantic import BaseModel, ValidationError
 from workflows import Workflow
@@ -22,6 +21,8 @@ from workflows.errors import WorkflowTimeoutError
 from workflows.events import Event
 from workflows.resource import ResourceManager
 
+from mobilerun_agents.agent.action_selector.delegating import DelegatingSelector
+from mobilerun_agents.agent.action_selector.llm.llama_index import LlamaIndexLLMSelector
 from mobilerun_agents.agent.analytics.consumer import RunAnalytics
 from mobilerun_agents.agent.analytics.tracing import trace_run
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Selected, Subgoal
@@ -29,9 +30,10 @@ from mobilerun_agents.agent.logs import ConsoleLog
 from mobilerun_agents.agent.logs.memory import MemoryDetail, memory_evidence_scope
 from mobilerun_agents.agent.memory.memory import RunMemory
 from mobilerun_agents.agent.memory.utils.blocks.tools import block_tools
+from mobilerun_agents.agent.planner.llama_index import LlamaIndexPlanner
 from mobilerun_agents.agent.tools import Tool
 from mobilerun_agents.agent.tools.registry import ToolRegistry
-from mobilerun_agents.agent.workflows.core.privacy import mask_value
+from mobilerun_agents.agent.workflows.agent import AgentWorkflow
 from mobilerun_agents.agent.workflows.core.snapshot import StepScreen
 from mobilerun_agents.agent.workflows.core.state import (
     AgentState,
@@ -39,6 +41,7 @@ from mobilerun_agents.agent.workflows.core.state import (
     PlanningState,
     TerminalStatus,
 )
+from mobilerun_agents.agent.workflows.planning import PlanningWorkflow
 from mobilerun_agents.agent.workflows.resources import ContextSupplier, RunSession, run_resources
 from mobilerun_agents.config.prompts import render_prompt
 from mobilerun_agents.config.user_config import MobileConfig
@@ -71,18 +74,17 @@ async def execute_workflow(
     context_supplier: ContextSupplier | None = None,
     recorder: ActionRecording | None = None,
     full_evidence: bool = False,
-    redactor: Redactor | None = None,
 ) -> ExecutionResult[T]:
     status: RunStatus = "failed"
     folder = None
     async with recording_session(
-        device, record, config, recorder=recorder, full_evidence=full_evidence, redactor=redactor
-    ) as (active, redactor, owned):
+        device, record, config, recorder=recorder, full_evidence=full_evidence
+    ) as (active, owned):
         try:
             folder = active.start_run() if active is not None else None
             memory = memory_factory()
             try:
-                screen = StepScreen(ScreenProvider(device, redactor=redactor))
+                screen = StepScreen(ScreenProvider(device))
                 registry = ToolRegistry.from_tools(
                     device,
                     tools if planning else [*tools, *block_tools(memory.memory_blocks)],
@@ -92,12 +94,13 @@ async def execute_workflow(
                     extensions=extensions,
                     screen=screen,
                     recorder=active,
-                    redactor=redactor,
                 )
-                session = RunSession(device, screen, registry, active, redactor, context_supplier)
+                session = RunSession(device, screen, registry, active, context_supplier)
                 manager = await run_resources(session, memory)
                 workflow = factory(timeout=timeout, resource_manager=manager)
-                result = await _consume(config, workflow, folder, goal, output, max_steps, session)
+                result = await _consume(
+                    config, workflow, folder, goal, output, max_steps, session, timeout
+                )
             finally:
                 try:
                     await memory.aclose()
@@ -124,7 +127,7 @@ def _export(folder: Path) -> None:
         if has_success:
             build_macro(path, folder.name)
     except (OSError, ValidationError, MacroError):
-        # A completed agent can have no replayable steps (e.g. all masked).
+        # A completed agent can have no replayable steps (e.g. only non-replayable actions).
         _log.debug("No macro published from the recorded agent run")
 
 
@@ -136,20 +139,42 @@ async def _consume(
     output: type[T] | None,
     max_steps: int,
     session: RunSession,
+    timeout: float | None = None,
 ) -> ExecutionResult[T]:
     run_id = folder.name if folder is not None else uuid4().hex
     evidence = AgentEvidence(folder) if folder is not None else None
-    sensitive = False
-    redactor = session.redactor
-    registry = session.registry
-
-    def redact(text: str) -> str:
-        if text and (sensitive or registry.sensitive_seen or redactor.sensitive_ui):
-            return "[omitted]"
-        return redactor.redact(text)
-
-    console = ConsoleLog(redact)
-    analytics = RunAnalytics(config.analytics, run_id)
+    console = ConsoleLog()
+    planning = isinstance(workflow, PlanningWorkflow)
+    selector = (
+        workflow.executor
+        if isinstance(workflow, PlanningWorkflow)
+        else workflow.selector if isinstance(workflow, AgentWorkflow) else None
+    )
+    primary = selector.primary if isinstance(selector, DelegatingSelector) else selector
+    llm_selector = selector.delegate if isinstance(selector, DelegatingSelector) else selector
+    planner = workflow.planner if isinstance(workflow, PlanningWorkflow) else None
+    selector_llm = (
+        llm_selector.llm.class_name() if isinstance(llm_selector, LlamaIndexLLMSelector) else "None"
+    )
+    planner_llm = planner.llm.class_name() if isinstance(planner, LlamaIndexPlanner) else "None"
+    selector_vision = any(
+        candidate is not None and getattr(candidate, "vision", "off") != "off"
+        for candidate in (primary, llm_selector)
+    )
+    planner_vision = bool(planner and planner.wants_screenshot)
+    analytics = RunAnalytics(
+        run_id,
+        goal=goal,
+        planner_llm=planner_llm,
+        selector_llm=selector_llm,
+        tools=[tool.metadata.get_name() for tool in session.registry.by_name.values()],
+        max_steps=max_steps,
+        timeout=timeout,
+        planner_vision=planner_vision,
+        selector_vision=selector_vision,
+        planning=planning,
+        config=config,
+    )
     finished: Finished | None = None
     pending: list[Event] = []
     batch: list[Acted] = []
@@ -165,7 +190,7 @@ async def _consume(
 
     def append(kind: AgentEntryKind, text: str, step_ids: list[int]) -> None:
         if evidence is not None:
-            evidence.append(AgentEntry(kind=kind, text=redactor.redact(text), step_ids=step_ids))
+            evidence.append(AgentEntry(kind=kind, text=text, step_ids=step_ids))
 
     def flush(step_ids: list[int]) -> None:
         for detail in pending:
@@ -174,11 +199,11 @@ async def _consume(
                 case Observed(step=step, package=package, activity=activity):
                     analytics.on_observe(package, activity, step)
                 case Selected(thought=thought) if thought:
-                    append("thought", redact(thought), step_ids)
+                    append("thought", thought, step_ids)
                 case Subgoal(text=text):
-                    append("plan", redact(text), step_ids)
+                    append("plan", text, step_ids)
                 case MemoryDetail(text=text):
-                    append("memory", redact(text), step_ids)
+                    append("memory", text, step_ids)
         pending.clear()
 
     def flush_actions() -> None:
@@ -192,12 +217,12 @@ async def _consume(
 
     async with (
         memory_evidence_scope(evidence is not None),
-        trace_run(config.tracing, run_id, redactor=redactor) as trace,
+        trace_run(config.tracing, run_id) as trace,
     ):
         handler = workflow.run(goal=goal, max_steps=max_steps)
 
         async def consume_events() -> None:
-            nonlocal action_steps, finished, sensitive, shared_steps, steps
+            nonlocal action_steps, finished, shared_steps, steps
             async for event in handler.stream_events():
                 match event:
                     case Acted(action=action):
@@ -207,11 +232,6 @@ async def _consume(
                         continue
                 flush_actions()
                 match event:
-                    case Selected(calls=calls):
-                        sensitive |= any(
-                            registry.is_sensitive_choice(call.tool_name) for call in calls
-                        )
-                        pending.append(event)
                     case Finished():
                         finished = event
                     case Subgoal(result=subgoal, step=step) if subgoal is not None:
@@ -239,13 +259,13 @@ async def _consume(
             steps = finished.steps
             shared_steps = max(shared_steps, finished.steps)
             flush([])
-            answer = redactor.redact(display_message(status))
+            answer = display_message(status)
             public_output = None
             success = status.success
             if output is not None and success:
                 try:
                     public_output = output.model_validate_json(
-                        json.dumps(mask_value(outcome.output, redactor)), strict=True
+                        json.dumps(outcome.output), strict=True
                     )
                 except ValidationError:
                     success = False
@@ -256,7 +276,7 @@ async def _consume(
                 answer=answer,
                 output=public_output,
                 steps=steps,
-                device=redactor.redact(session.device.device_id or session.platform),
+                device=session.device.device_id or session.platform,
                 trajectory_path=str(folder) if folder else None,
             )
             console.finish(success, answer, finished, folder)

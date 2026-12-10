@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from itertools import pairwise
@@ -21,23 +21,27 @@ from mobilerun.core.runs import (
     recording_scope,
 )
 from mobilerun.errors.tools import ToolInvocationError
-from mobilerun.macro import MacroStep, build_macro, load_macro, resolve_macro_path
-from mobilerun.macro.errors import MacroError, MacroHandoffRefused, MacroMismatch
+from mobilerun.macro import (
+    MacroMissingExtension,
+    MacroStep,
+    build_macro,
+    load_macro,
+    resolve_macro_path,
+)
+from mobilerun.macro.errors import MacroError, MacroMismatch
 from mobilerun.macro.operator import MacroOperator, PlayerOptions
 from mobilerun.macro.player import MacroPlayer
-from mobilerun.macro.utils import compare_states, has_masked_arguments
+from mobilerun.macro.utils import compare_states
 from mobilerun.models import Fingerprint
-from mobilerun.models.recording import RunStatus, RunStep
+from mobilerun.models.recording import RECORDING_SCHEMA_VERSION, RunStatus, RunStep
 from mobilerun.models.results import ExecutionResult
 from mobilerun.utils.prompts import PromptLoader
-from mobilerun.utils.redaction import Redactor, secret_scope
 from mobilerun_core import AsyncDevice, DeviceDisconnectedError
 from pydantic import BaseModel, ValidationError
 
 from mobilerun_agents.agent.action_selector.loader import default_setup
 from mobilerun_agents.agent.approval import IndexedTapApproval
 from mobilerun_agents.agent.operators.recording import RecordingOperator
-from mobilerun_agents.agent.workflows.core.privacy import mask_value
 from mobilerun_agents.config.loader import ConfigLoader
 from mobilerun_agents.config.settings import get_agent_settings
 from mobilerun_agents.config.user_config import MobileConfig
@@ -55,9 +59,12 @@ def _deny_handoff_commerce(_call: ToolCallInfo) -> None:
     raise ToolInvocationError("Commerce is disabled during macro agent handoff")
 
 
-async def _fingerprint(device: AsyncDevice, redactor: Redactor) -> Fingerprint | None:
+async def _fingerprint(device: AsyncDevice) -> Fingerprint | None:
     try:
-        return observation_fingerprint(await device.observe(screenshot=False), redactor=redactor)
+        observation = await device.observe(screenshot=False)
+        if any(node.password for node in observation.elements or ()):
+            return None
+        return observation_fingerprint(observation)
     except (DeviceDisconnectedError, OSError, NotImplementedError):
         return None
 
@@ -98,7 +105,7 @@ def _publish(target: Path, run_dir: Path, steps: list[MacroStep]) -> Path:
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=run_dir) as splice:
         for i, step in enumerate(steps, 1):
             row = RunStep(
-                schema_version=2,
+                schema_version=RECORDING_SCHEMA_VERSION,
                 i=i,
                 started_at=now,
                 finished_at=now,
@@ -147,12 +154,11 @@ class MacroAgentOperator(MacroOperator):
         deadline: asyncio.Timeout,
         remaining: int | None,
         recorder: ActionRecording | None,
-        redactor: Redactor,
         output: type[T] | None = None,
     ) -> ExecutionResult[T]:
         # A missing fingerprint can also indicate secure UI, so do not send
         # an unverified screen (or its screenshot) to a model.
-        if redactor.sensitive_ui or await _fingerprint(device, redactor) is None:
+        if await _fingerprint(device) is None:
             return ExecutionResult(
                 success=False,
                 answer=_HANDOFF_REFUSED,
@@ -200,7 +206,6 @@ class MacroAgentOperator(MacroOperator):
                     max_steps=remaining,
                     timeout=timeout,
                     recorder=recorder,
-                    redactor=redactor,
                 )
             return await agent.do(
                 device, prompt, output=output, max_steps=remaining, timeout=timeout
@@ -230,7 +235,7 @@ class MacroAgentOperator(MacroOperator):
         recording = enabled and recording_policy()[0]
         if self._recorder is not None and self._recorder.device is not device:
             raise ValueError("Macro recorder belongs to a different device")
-        redactor = self._recorder.redactor if self._recorder is not None else Redactor()
+        credential_dispatched = False
         recorder = self._recorder if recording else None
         owned = recording and recorder is None
         if owned:
@@ -244,7 +249,6 @@ class MacroAgentOperator(MacroOperator):
                 kind="macro_replay",
                 source_macro=str(target),
                 by="macro",
-                redactor=redactor,
             )
         status: RunStatus = "failed"
         active_step: int | None = None
@@ -269,50 +273,46 @@ class MacroAgentOperator(MacroOperator):
             device, extensions=self.extensions, recorder=recorder, **self.player_options
         )
         deadline = asyncio.timeout(timeout)
+        failure = "Macro replay failed"
         async with deadline, AsyncExitStack() as replay:
             replay.enter_context(recording_scope(enabled=recording))
-            replay.enter_context(secret_scope(redactor=redactor))
-            replay.enter_context(player.replay_scope())
-            await player.replay_macro(steps, max_steps=0)
-            if owned and recorder is not None:
-                await replay.enter_async_context(
-                    _owned_recording(recorder, deadline, lambda: (status, active_step))
-                )
-            if recorder is not None and selected:
-                run_dir = recorder.start_run()
-            for position, step in enumerate(selected):
+
+            async def run_step(step: MacroStep, play: Callable[[], Awaitable[None]]) -> bool:
+                nonlocal active_step, run_dir, used, credential_dispatched, extension_dispatched
+                nonlocal failure, repaired, publishable
                 active_step = step.i
+                if recorder is not None and run_dir is None:
+                    if owned:
+                        await replay.enter_async_context(
+                            _owned_recording(recorder, deadline, lambda: (status, active_step))
+                        )
+                    run_dir = recorder.start_run()
+                is_credential = step.action.scope == "extension" and str(
+                    step.action.arguments.get("name", "")
+                ).endswith(".type_secret")
                 remaining = None if max_steps is None else max_steps - used
                 if remaining is not None and remaining <= 0:
-                    return result(False, "Macro replay ran out of steps")
-                if position:
-                    await asyncio.sleep(player.delay_between_actions)
+                    failure = "Macro replay ran out of steps"
+                    return False
                 attempt_ids: list[int] = []
                 capture = (
                     recorder.collect_steps() if recorder is not None else nullcontext(attempt_ids)
                 )
                 try:
-                    with (
-                        capture as attempt_ids,
-                        recording_scope(by="macro", enabled=not player.tainted),
-                    ):
-                        try:
-                            await player.play_step(step)
-                        finally:
-                            if player.tainted:
-                                redactor.mark_sensitive()
-                except (MacroHandoffRefused, MacroMismatch) as mismatch:
+                    with capture as attempt_ids, recording_scope(by="macro"):
+                        await play()
+                except MacroMissingExtension as missing:
+                    failure = str(missing)
+                    return False
+                except MacroMismatch as mismatch:
                     dispatched = mismatch.phase != "before"
                     if dispatched:
+                        credential_dispatched |= is_credential
                         used += 1
                         extension_dispatched |= step.action.scope == "extension"
-                    if isinstance(mismatch, MacroHandoffRefused):
-                        return result(False, _HANDOFF_REFUSED)
                     reason = None
-                    if player.tainted:
+                    if credential_dispatched:
                         reason = "credential replay may have left sensitive input visible"
-                    elif redactor.sensitive_ui:
-                        reason = "device may contain sensitive input"
                     elif step.after is None:
                         reason = 'no after fingerprint; record the macro with capture="full"'
                     elif extension_dispatched or step.action.scope == "extension":
@@ -324,13 +324,14 @@ class MacroAgentOperator(MacroOperator):
                     elif max_steps is not None and used >= max_steps:
                         reason = "step budget exhausted"
                     if reason is not None:
-                        return result(False, f"{mismatch}; repair refused: {reason}")
+                        failure = f"{mismatch}; repair refused: {reason}"
+                        return False
                     assert step.after is not None and recorder is not None and run_dir is not None
                     entry_matches = not dispatched or (
                         step.before is not None
                         and compare_states(
                             step.before,
-                            await _fingerprint(device, redactor),
+                            await _fingerprint(device),
                             player.state_threshold,
                         )
                     )
@@ -345,21 +346,21 @@ class MacroAgentOperator(MacroOperator):
                             deadline,
                             None if max_steps is None else max_steps - used,
                             recorder,
-                            redactor,
                         )
                     used += max(repair.steps or 0, len(repair_ids))
                     if not repair.success or (max_steps is not None and used > max_steps):
-                        return result(False, f"{mismatch}; agent repair failed")
+                        failure = f"{mismatch}; agent repair failed"
+                        return False
                     if not repair_ids:
-                        return result(False, f"{mismatch}; agent repair was not recorded")
+                        failure = f"{mismatch}; agent repair was not recorded"
+                        return False
                     if not compare_states(
                         step.after,
-                        await _fingerprint(device, redactor),
+                        await _fingerprint(device),
                         player.state_threshold,
                     ):
-                        return result(
-                            False, f"{mismatch}; repair did not reach the target fingerprint"
-                        )
+                        failure = f"{mismatch}; repair did not reach the target fingerprint"
+                        return False
                     repaired = True
                     repair_rows = _repair_rows(run_dir, repair_ids)
                     extension_dispatched |= any(
@@ -373,7 +374,6 @@ class MacroAgentOperator(MacroOperator):
                         or not entry_matches
                         or len(repair_rows) != len(repair_ids)
                         or any(row.before is None or row.after is None for row in rows)
-                        or any(has_masked_arguments(row.action.arguments) for row in rows)
                         or not compare_states(step.after, rows[-1].after, player.state_threshold)
                         or any(
                             previous.after is None
@@ -402,19 +402,22 @@ class MacroAgentOperator(MacroOperator):
                         rows[-1] = rows[-1].model_copy(update={"after": step.after})
                         splice.extend(MacroStep.from_run_step(row) for row in rows)
                 else:
+                    credential_dispatched |= is_credential
                     used += 1
                     extension_dispatched |= step.action.scope == "extension"
                     splice.append(step)
+                return True
+
+            if not await player.replay_macro(
+                steps, start_from_step=self.start_from_step, max_steps=max_steps, run_step=run_step
+            ):
+                return result(False, failure)
             active_step = None
             value = None
             answer = "Macro replay completed"
             if output is not None:
-                if player.tainted:
+                if credential_dispatched:
                     return result(False, "Output extraction refused after credential replay")
-                if redactor.sensitive_ui:
-                    return result(
-                        False, "Output extraction refused: device may contain sensitive input"
-                    )
                 remaining = None if max_steps is None else max_steps - used
                 if remaining is not None and remaining <= 0:
                     return result(False, "Macro replay ran out of steps before output extraction")
@@ -433,7 +436,7 @@ class MacroAgentOperator(MacroOperator):
                     else nullcontext(extraction_ids)
                 ) as extraction_ids:
                     extraction = await self._handoff(
-                        device, prompt, deadline, remaining, recorder, redactor, output
+                        device, prompt, deadline, remaining, recorder, output
                     )
                 used += max(extraction.steps or 0, len(extraction_ids))
                 if not extraction.success or (max_steps is not None and used > max_steps):
@@ -445,19 +448,14 @@ class MacroAgentOperator(MacroOperator):
                         mode="json", round_trip=True, warnings=False
                     )
                     value = output.model_validate_json(
-                        json.dumps(mask_value(payload, redactor)), strict=True, by_name=True
+                        json.dumps(payload), strict=True, by_name=True
                     )
                 except (ValueError, TypeError):
                     return result(False, "Macro output extraction failed")
-                answer = redactor.redact(extraction.answer) if extraction.answer else answer
+                answer = extraction.answer or answer
             if repaired:
                 version = None
-                if (
-                    publishable
-                    and run_dir is not None
-                    and not extension_dispatched
-                    and not redactor.sensitive_ui
-                ):
+                if publishable and run_dir is not None and not extension_dispatched:
                     try:
                         await player.replay_macro(splice, max_steps=0)
                         if owned and recorder is not None:

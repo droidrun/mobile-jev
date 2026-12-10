@@ -4,7 +4,6 @@ from functools import partial
 from mobilerun.core.extensions import Extension
 from mobilerun.core.runs import ActionRecording
 from mobilerun.models.results import ExecutionResult
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import AsyncDevice
 
 from mobilerun_agents.agent.action_selector import ActionSelector
@@ -51,7 +50,6 @@ class AgentOperator(RecordingOperator):
         max_steps: int | None = None,
         timeout: float | None = None,
         recorder: ActionRecording | None = None,
-        redactor: Redactor | None = None,
     ) -> ExecutionResult[T]:
         config = ConfigLoader.load()
         selector = self._selector
@@ -75,7 +73,6 @@ class AgentOperator(RecordingOperator):
             record=self._record,
             extensions=self.extensions,
             context_supplier=self.context,
-            recorder=self._recorder if recorder is None and redactor is None else recorder,
+            recorder=self._recorder if recorder is None else recorder,
             full_evidence=self._full_evidence,
-            redactor=redactor,
         )

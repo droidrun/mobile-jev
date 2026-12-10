@@ -30,7 +30,7 @@ def test_metadata():
     assert sources == {
         "mobilerun": {
             "git": "https://github.com/Cyro292/mobilerun.git",
-            "rev": "d4ae6a35dcf7c5466acc980c45f9ec0090817053",
+            "rev": "0091f4844cc55c783eb7947ce9e2b4e5768619bc",
         },
         "mobilerun-core": {
             "git": "https://github.com/droidrun/mobilerun-core.git",

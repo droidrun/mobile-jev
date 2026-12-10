@@ -11,7 +11,6 @@ from .user_config import (
     LLMProfile,
     MobileConfig,
     Section,
-    TelemetryConfig,
     ToolsConfig,
     TracingConfig,
 )
@@ -21,7 +20,6 @@ _AGENT_SECTIONS = {
     "llm_profiles",
     "tools",
     "external_agents",
-    "telemetry",
     "tracing",
     "mcp",
     "safe_execution",
@@ -189,7 +187,6 @@ def convert_legacy_config(data: dict[str, Any]) -> MobileConfig | None:
     return MobileConfig.model_validate(
         {
             "agent": _agent_fields(raw_agent),
-            "analytics": _supported_fields(TelemetryConfig, _mapping(data.get("telemetry"))),
             "tracing": _supported_fields(TracingConfig, _mapping(data.get("tracing"))),
             "tools": tools,
             "profiles": profiles,

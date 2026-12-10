@@ -35,13 +35,10 @@ async def expand_atomic_tools(
         name = member.metadata.get_name()
         match member.metadata:
             case ActionMetadata(source=source) if source not in {Source.AGENT, Source.DEVICE}:
-                # A compiled alias has no model-supplied arguments. Inherited sensitivity
-                # still protects its dispatch, not the public name of the choice.
+                # A compiled alias has no model-supplied arguments.
                 options.extend(
                     from_schema(member, inputs.tools, inputs.decision, zero_args_only=True)
                 )
-            case ActionMetadata(sensitive_parameters=sensitive) if sensitive:
-                continue
             case _ if name == "complete" or has_device_atomic_exception(member):
                 options.extend(await ATOMIC_EXCEPTIONS[name](inputs))
             case _:

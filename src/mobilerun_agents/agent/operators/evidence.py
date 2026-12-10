@@ -7,8 +7,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from mobilerun_agents.agent.workflows.core.privacy import mask_value
-
 AgentEntryKind = Literal["thought", "plan", "memory", "tool"]
 
 
@@ -36,7 +34,7 @@ class AgentEvidence:
             history = _entries.validate_json(self._path.read_bytes())
         except FileNotFoundError:
             history = []
-        history.append(entry.model_copy(update={"text": mask_value(entry.text)}))
+        history.append(entry)
         temporary = None
         try:
             with NamedTemporaryFile(dir=self._path.parent, delete=False) as file:

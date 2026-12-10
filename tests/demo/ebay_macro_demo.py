@@ -1,7 +1,7 @@
 """Easy agent-to-macro demo: an agent checks eBay once, then a plain macro repeats it.
 
 Run `python tests/demo/ebay_macro_demo.py [DEVICE]` (uses model tokens; needs the eBay app).
-Without DEVICE it uses the device saved by `mobilerun device connect`.
+Without DEVICE it uses the device saved by `mobilerun device set-default`.
 """
 
 from pathlib import Path

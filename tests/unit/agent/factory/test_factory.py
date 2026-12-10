@@ -102,7 +102,7 @@ async def test_gemini_environment_key_is_used_by_auth_factory_and_cli(monkeypatc
     from mobilerun_agents.agent.auth import resolve
 
     monkeypatch.setenv(env, "fixture-gemini")
-    assert (await resolve("gemini")).api_key == "fixture-gemini"
+    assert (await resolve("gemini")).api_key.get_secret_value() == "fixture-gemini"
     assert (await build_llm("gemini", "gemini-3.8-flash")).model == "gemini-3.8-flash"
     result = CliRunner().invoke(cli, ["agent", "providers", "list"])
     assert result.exit_code == 0, result.output
@@ -115,7 +115,7 @@ async def test_gemini_prefers_google_api_key_when_both_are_set(monkeypatch):
 
     monkeypatch.setenv("GOOGLE_API_KEY", "fixture-primary")
     monkeypatch.setenv("GEMINI_API_KEY", "fixture-alias")
-    assert (await resolve("gemini")).api_key == "fixture-primary"
+    assert (await resolve("gemini")).api_key.get_secret_value() == "fixture-primary"
     result = CliRunner().invoke(cli, ["agent", "providers", "list"])
     assert result.exit_code == 0, result.output
     assert "gemini\tGOOGLE_API_KEY set" in result.output

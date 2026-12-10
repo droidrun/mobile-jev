@@ -74,7 +74,7 @@ def demo(monkeypatch, tmp_path):
 def test_agent_run_becomes_a_macro_that_replays(demo, capsys, isolate_device_discovery):
     driver = Phone()
     config = MobileConfig()
-    config.analytics.enabled = config.tracing.enabled = config.agent.streaming = False
+    config.tracing.enabled = config.agent.streaming = False
     config.recording.enabled = True
 
     async def run():
@@ -110,7 +110,7 @@ def test_unfinished_agent_run_stops_before_replay(demo, isolate_device_discovery
     demo["build_llm"] = build_llm
     driver = Phone()
     config = MobileConfig()
-    config.analytics.enabled = config.tracing.enabled = config.agent.streaming = False
+    config.tracing.enabled = config.agent.streaming = False
 
     async def run():
         async with fake_device(driver=driver) as phone:

@@ -1,7 +1,6 @@
 """Render workflow events at the console boundary."""
 
 import logging
-from collections.abc import Callable
 from pathlib import Path
 
 from workflows.events import Event
@@ -22,13 +21,12 @@ _log = logging.getLogger(__name__)
 
 
 class ConsoleLog:
-    def __init__(self, redact: Callable[[str], str]) -> None:
-        self._redact = redact
+    def __init__(self) -> None:
         self._step = 1
         self._memory_selectors: dict[int, set[str]] = {}
 
     def _line(self, text: str) -> str:
-        return " ".join(self._redact(text).split())
+        return " ".join(text.split())
 
     def event(self, event: Event) -> None:
         match event:
@@ -83,7 +81,7 @@ class ConsoleLog:
         counts = []
         previews = []
         for name, text in detail.blocks.items():
-            lines = self._redact(text).splitlines()
+            lines = text.splitlines()
             n = len(lines)
             safe_name = self._line(name)
             counts.append(f"{safe_name}({n}{' lines' if n > 1 else ''})")

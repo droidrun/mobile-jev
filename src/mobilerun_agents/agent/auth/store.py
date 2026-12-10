@@ -1,5 +1,6 @@
 """Private, atomically replaced records under the mobilerun config directory."""
 
+import json
 import os
 import re
 from pathlib import Path
@@ -7,7 +8,7 @@ from tempfile import NamedTemporaryFile
 
 from mobilerun.config.settings import get_settings
 from mobilerun.errors import CredentialFormatError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 _PROVIDER = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -21,7 +22,7 @@ def provider_name(provider: str) -> str:
 
 class Saved(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-    api_key: str = Field(min_length=1, repr=False)
+    api_key: SecretStr = Field(min_length=1, repr=False)
 
 
 def _folder() -> Path:
@@ -52,14 +53,14 @@ def load(provider: str) -> Saved | None:
 
 
 def save_key(provider: str, api_key: str) -> None:
-    record = Saved(api_key=api_key)
+    record = Saved(api_key=SecretStr(api_key))
     path = _path(provider)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stream = NamedTemporaryFile(dir=path.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
-            stream.write(record.model_dump_json(exclude_none=True).encode())
+            stream.write(json.dumps({"api_key": record.api_key.get_secret_value()}).encode())
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

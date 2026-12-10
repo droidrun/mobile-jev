@@ -2,7 +2,6 @@ from workflows import Context
 
 from mobilerun_agents.agent.tools.declarations.decorator import tool
 from mobilerun_agents.agent.tools.declarations.tool import Tool
-from mobilerun_agents.agent.workflows.core.privacy import mask_value
 from mobilerun_agents.agent.workflows.core.state import AgentState, PlanningState
 from mobilerun_agents.config.prompts import render_prompt
 
@@ -15,11 +14,10 @@ async def note(text: str, ctx: Context[AgentState | PlanningState]) -> str:
     text = text.strip()
     if not text:
         return "No note saved: text is empty."
-    safe = str(mask_value(text))
     async with ctx.store.edit_state() as state:
-        if safe in state.notes:
+        if text in state.notes:
             return "Note already saved."
-        state.notes.append(safe)
+        state.notes.append(text)
     return "Note saved."
 
 

@@ -86,7 +86,7 @@ def fp(app):
 
 def tap(i, x, before=None, after=None, **details):
     return dict(
-        schema_version=2,
+        schema_version=3,
         i=i,
         action="tap",
         args=dict(x=x, y=0),
@@ -98,7 +98,7 @@ def tap(i, x, before=None, after=None, **details):
 
 def extension(i, name, arguments=None):
     return dict(
-        schema_version=2,
+        schema_version=3,
         i=i,
         action="extension_call",
         args={"name": name, "arguments": arguments or {}},
@@ -147,7 +147,7 @@ async def test_repair_splices_next_version_and_does_not_redispatch(write_macro, 
             ([] if phase == "before" else [("macro", 1)])
             + [("agent", 2), ("agent", 3), ("macro", 4)]
         )
-        assert all(r["schema_version"] == 2 and r["screens"] for r in rows)
+        assert all(r["schema_version"] == 3 and r["screens"] for r in rows)
 
     new = source.with_name("v4.jsonl")
     assert "published" in result.answer and source.read_bytes() == original
@@ -182,7 +182,7 @@ async def test_supplied_agent_records_repair_in_macro_run(write_macro):
     source = write_macro([tap(1, 1, fp("original"), fp("ready"))])
     phone, driver = await screen_phone()
     agent = AgentOperator(selector=Selector())
-    config = MobileConfig(analytics={"enabled": False}, tracing={"enabled": False})
+    config = MobileConfig(tracing={"enabled": False})
     with ConfigLoader.override(config):
         async with phone:
             result = await operator(source, agent).do(phone, "goal")
@@ -260,42 +260,30 @@ async def test_recording_veto_refuses_repair_without_artifacts(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("case", "before", "expected_taps"),
-    [("repair", fp("original"), [3]), ("before", fp("original"), []), ("after", None, [1])],
-    ids=["untainted-repair", "tainted-before", "tainted-after"],
-)
-async def test_borrowed_recorder_is_never_replaced_or_finalized(
-    write_macro, case, before, expected_taps
-):
-    source = write_macro([tap(1, 1, before, fp("ready"))])
+async def test_borrowed_recorder_is_never_replaced_or_finalized(write_macro):
+    source = write_macro([tap(1, 1, fp("original"), fp("ready"))])
     repair = Repair()
     phone, driver = await screen_phone()
     async with phone, ActionRecording(phone) as recorder:
-        tainted = case != "repair"
-        if tainted:
-            recorder.redactor.mark_sensitive()
         result = await operator(source, repair, recorder=recorder).do(phone, "goal")
-        assert result.success is not tainted
-        if tainted:
-            assert result.answer == "Device screen could not be verified safe for handoff"
-            assert not repair.calls
-        else:
-            assert len(repair.calls) == 1
-        assert taps(driver) == expected_taps
-        assert result.steps == len(expected_taps)
+        assert result.success and len(repair.calls) == 1
+        assert taps(driver) == [3] and result.steps == 1
         await phone.tap(4, 0)
-        assert recorder.step_index == (1 if tainted else 2)
+        assert recorder.step_index == 2
         recorder.finish("succeeded")
     assert not source.with_name("v4.jsonl").exists()
 
 
 @pytest.mark.anyio
 async def test_unrelated_macro_step_error_propagates(write_macro, monkeypatch):
-    async def fail(_player, _step):
-        raise MacroError("Unrelated player error")
+    replay = MacroPlayer.replay_macro
 
-    monkeypatch.setattr(MacroPlayer, "play_step", fail)
+    async def fail(player, steps, *args, **kwargs):
+        if kwargs.get("max_steps") != 0:
+            raise MacroError("Unrelated player error")
+        return await replay(player, steps, *args, **kwargs)
+
+    monkeypatch.setattr(MacroPlayer, "replay_macro", fail)
     source = write_macro([tap(1, 1)])
     phone, driver = await screen_phone()
     repair = Repair()
@@ -321,7 +309,7 @@ async def test_refused_handoff_finalizes_owned_recording_as_failed(write_macro):
         async with ActionRecording(phone):
             pass
 
-    assert not result.success and "safe for handoff" in result.answer
+    assert not result.success and "credential replay" in result.answer
     assert not repair.calls and not taps(driver)
     record = json.loads((Path(result.trajectory_path) / "run.json").read_text())
     assert record["status"] == "failed" and record["failed_step"] == 2
@@ -333,21 +321,39 @@ async def test_whole_file_credential_preflight_still_raises(write_macro):
     phone, driver = await screen_phone()
     repair = Repair()
     async with phone:
+        vault = DictCredentials({}, device=phone)
         with pytest.raises(MacroSecretError, match="step 2"):
-            await operator(source, repair).do(phone, "goal", max_steps=1)
+            await operator(source, repair, extensions=[vault]).do(phone, "goal", max_steps=1)
     assert not repair.calls and not taps(driver)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("schema", [1, 2])
+async def test_missing_extension_stops_without_handoff(write_macro):
+    source = write_macro(
+        [tap(1, 1), extension(2, "vault.type_secret", {"name": "login"}), tap(3, 4)]
+    )
+    phone, driver = await screen_phone()
+    repair = Repair(taps=(3,))
+    async with phone:
+        result = await operator(source, repair).do(phone, "goal")
+
+    assert not result.success and result.steps == 1
+    assert "Step 2 used extension 'vault' (vault.type_secret)" in result.answer
+    assert "not provided" in result.answer
+    assert not repair.calls
+    assert taps(driver) == [1]
+    record = json.loads((Path(result.trajectory_path) / "run.json").read_text())
+    assert record["status"] == "failed" and record["failed_step"] == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("schema", [1, 2, 3])
 async def test_entire_macro_preflight_precedes_dispatch_even_with_step_limit(write_macro, schema):
     source = write_macro([tap(7, 4), dict(schema_version=schema, i=8, action="invalid", args={})])
     phone, driver = await screen_phone()
     repair = Repair()
     async with phone:
-        with pytest.raises(
-            MacroError, match="older Mobilerun; re-record it" if schema == 1 else "step 8"
-        ):
+        with pytest.raises(MacroError, match="record it again" if schema != 3 else "step 8"):
             await operator(source, repair).do(phone, "goal", max_steps=1)
     assert not taps(driver) and not repair.calls
 
@@ -476,10 +482,7 @@ async def test_credential_replay_blocks_extraction(write_macro):
             phone, "goal", output=Output
         )
     assert not result.success and "credential" in result.answer
-    assert not repair.calls and [name for name, _, _ in driver.calls] == [
-        "get_ui_tree",
-        "input_text",
-    ]
+    assert not repair.calls and [name for name, _, _ in driver.calls] == ["input_text"]
     assert "synthetic-value" not in (Path(result.trajectory_path) / "steps.jsonl").read_text()
     [row] = audit(result)
     assert row["action"] == "extension_call" and row["by"] == "macro" and row["ok"]

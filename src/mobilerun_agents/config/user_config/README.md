@@ -14,7 +14,7 @@
 - `mobile.py` — root YAML model and cross-section validation.
 - `profile.py` — shared provider and credential policy.
 - `section.py` — common Pydantic settings policy.
-- `services.py` — recording, telemetry and tracing options.
+- `services.py` — recording and tracing options.
 - `setup.py` — planner and selector profile references.
 - `tools.py` — tool availability and gesture options.
 - `types.py` — shared literals and constraints.

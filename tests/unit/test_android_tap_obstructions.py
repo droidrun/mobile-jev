@@ -106,9 +106,7 @@ def test_normalized_indexed_tap_records_native_pixels(tmp_path):
         async with fake_device(driver=driver, hitl_gate=approve) as device:
             opts = ScreenOptions(normalized=True)
             async with ActionRecording(device, runs_dir=tmp_path) as recorder:
-                screen = StepScreen(
-                    ScreenProvider(device, options=opts, redactor=recorder.redactor)
-                )
+                screen = StepScreen(ScreenProvider(device, options=opts))
                 snapshot = await screen.observe()
                 registry = ToolRegistry.from_tools(
                     device,
@@ -123,7 +121,7 @@ def test_normalized_indexed_tap_records_native_pixels(tmp_path):
                 recorder.finish("succeeded")
             [line] = (recorder.run_dir / "steps.jsonl").read_text().splitlines()
             row = json.loads(line)
-            assert row["schema_version"] == 2
+            assert row["schema_version"] == 3
             assert row["action"] == "tap"
             assert row["args"] == {"x": 990, "y": 2210}
             assert [args for name, args, _ in driver.calls if name == "tap"] == [(990, 2210)]

@@ -120,7 +120,7 @@ class TypeSafeDecisionModel:
         )
         options = dict(self._client_kwargs)
         api_key = (await resolve("typesafe", options.get("api_key"))).api_key
-        options["api_key"] = api_key
+        options["api_key"] = api_key.get_secret_value()
         if diagnostic:
             image = f"image {dimensions[0]}×{dimensions[1]}" if dimensions else "no image"
             tree = f"tree ({len(request.state.formatted_text)} chars) · " if request.state else ""

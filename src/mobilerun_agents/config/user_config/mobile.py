@@ -9,7 +9,7 @@ from .decision_profile import DecisionProfile
 from .llm_profile import LLMProfile
 from .memory import MemoryConfig
 from .section import Section
-from .services import RecordingConfig, TelemetryConfig, TracingConfig
+from .services import RecordingConfig, TracingConfig
 from .setup import SetupConfig
 from .tools import ToolsConfig
 
@@ -24,7 +24,6 @@ class MobileConfig(Section):
     default_setup: str | None = None
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
-    analytics: TelemetryConfig = Field(default_factory=TelemetryConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
     recording: RecordingConfig = Field(default_factory=RecordingConfig)
 
@@ -48,6 +47,10 @@ class MobileConfig(Section):
     @classmethod
     def validate_file_data(cls, data: object) -> Self:
         if type(data) is dict:
+            if "analytics" in data:
+                raise OldConfigKeys(
+                    "Remove analytics from agents.yaml. Set DO_NOT_TRACK=1 to disable telemetry."
+                )
             if "checkpoints" in data:
                 raise OldConfigKeys(
                     "Replace checkpoints.enabled with recording.enabled in agents.yaml."

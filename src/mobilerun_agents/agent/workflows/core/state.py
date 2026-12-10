@@ -2,13 +2,11 @@ import json
 from typing import Literal, cast
 
 from mobilerun.models.context import JSONValue
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import Action
 from pydantic import BaseModel, ConfigDict, Field
 
 from mobilerun_agents.config.settings import DEFAULT_MAX_STEPS
 
-from .privacy import mask_value
 from .snapshot import StepSnapshot
 
 
@@ -47,17 +45,8 @@ class Outcome(BaseModel):
         status = TerminalStatus(success=success, message=message, reason="complete")
         if not success or schema is None:
             return cls(status=status)
-        # Keep the input shape so alias-only models can still validate after masking.
         schema.model_validate_json(json.dumps(raw_output), strict=True)
         return cls(status=status, output=cast(JSONValue, raw_output))
-
-    def redacted(self, redactor: Redactor) -> "Outcome":
-        return Outcome(
-            status=self.status.model_copy(
-                update={"message": mask_value(self.status.message, redactor)}
-            ),
-            output=mask_value(self.output, redactor),
-        )
 
 
 class ActionRecord(BaseModel):

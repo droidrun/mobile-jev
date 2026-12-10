@@ -6,6 +6,7 @@ from typing import Literal
 from google.genai.types import HttpOptions
 from llama_index.core.llms import LLM
 from llama_index.llms.openai.utils import O1_MODELS
+from pydantic import SecretStr
 
 from mobilerun_agents.agent.action_selector.base import ActionSelector
 from mobilerun_agents.agent.action_selector.decision_model.base import DecisionSelector
@@ -38,7 +39,7 @@ async def _profile_llm(
     config: MobileConfig,
     profile: LLMProfile,
     role: LLMRole,
-    api_key: str | None = None,
+    api_key: SecretStr | None = None,
 ) -> LLM:
     decision = config.agent.decision
     options: dict[str, object] = {"timeout": decision.timeout}
@@ -63,7 +64,7 @@ async def _llm_selector(
     config: MobileConfig,
     profile: LLMProfile,
     role: Role,
-    api_key: str | None = None,
+    api_key: SecretStr | None = None,
     vision: Vision | None = None,
 ) -> ActionSelector:
     llm = await _profile_llm(config, profile, role, api_key)
@@ -144,7 +145,7 @@ async def default_setup() -> SetupSpec:
     return await build_setup(None)
 
 
-async def _credential_profile() -> tuple[LLMProfile, str]:
+async def _credential_profile() -> tuple[LLMProfile, SecretStr]:
     for provider, model in DEFAULT_MODELS.items():
         try:
             key = await resolve(provider)

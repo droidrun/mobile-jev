@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
-from mobilerun.config.env import Secrets
 from mobilerun.config.settings import Settings
 from pydantic import SecretStr
 
@@ -56,9 +55,8 @@ def test_exact_documented_environment_field(monkeypatch, model, name):
 
 
 def test_base_models_do_not_own_agent_fields():
-    assert set(Secrets.model_fields) == {"MOBILERUN_API_KEY", "MOBILERUN_DEVICE_TOKEN"}
     assert not (set(Settings.model_fields) & {"PHOENIX_URL", "PHOENIX_PROJECT_NAME"})
-    assert not (set(Secrets.model_fields) & set(AgentSecrets.model_fields))
+    assert not (set(Settings.model_fields) & set(AgentSecrets.model_fields))
 
 
 @pytest.mark.parametrize("model", MODELS)

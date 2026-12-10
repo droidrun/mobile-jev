@@ -12,7 +12,7 @@
 - [`utils/`](utils/README.md) — safe configuration error rendering.
 - `loader.py` — Read `agents.yaml` in the Mobilerun config directory, or an explicit path. Saves store only non-default choices. `ConfigLoader.update(edit)` holds a file lock from load through atomic replacement and leaves the base device config alone.
 - `migration.py` — One-time import of supported settings from the old shared config.
-- `settings.py` — Runtime defaults, environment-backed settings and masked Langfuse keys.
+- `settings.py` — Runtime defaults, environment-backed settings and Langfuse keys stored as `SecretStr` in environment settings.
 - `paths.py` — Packaged asset and caller-relative path resolution.
 - `prompts.py` — Resolves templates and renders them in an immutable sandbox. Missing variables raise an error.
 
@@ -99,7 +99,7 @@ agent config path is never replaced by the importer.
 
 The import converts supported LLM profile fields and creates a default setup from
 the old fast-agent profile or planning roles when available. It also brings over
-supported agent and tool options, telemetry opt-out, and tracing settings (including
+supported agent and tool options and tracing settings (including
 explicit Langfuse overrides, in a private file). An
 explicit `logging.save_trajectory: none` disables agent recording; `step` and
 `action` enable the new recording format. Compatible bundled prompt references
@@ -116,6 +116,13 @@ options, and provider credentials or custom profile `kwargs` stay in the old
 file. Set provider keys with `agent providers add` and recreate any unsupported
 profiles or setups with `agent profiles add` and `agent configure`. To retry an
 import, move your `agents.yaml` aside first; do not delete the source file.
+
+### Telemetry
+
+Set `DO_NOT_TRACK=1` to disable anonymous product telemetry. Remove `analytics`
+from `agents.yaml` and replace `MOBILERUN_TELEMETRY_ENABLED` with `DO_NOT_TRACK=1`
+if you previously opted out. The importer does not carry over `telemetry.enabled`
+from shared `config.yaml`. `DO_NOT_TRACK` does not disable opt-in tracing.
 
 ### Recording
 

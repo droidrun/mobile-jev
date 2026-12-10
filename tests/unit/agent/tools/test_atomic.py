@@ -17,7 +17,7 @@ from tests.unit.device_fixtures import FakeDriver, fake_device
 
 
 @pytest.mark.anyio
-async def test_atomic_expands_only_finite_nonsensitive_addon_choices():
+async def test_atomic_expands_finite_addon_choices():
     @tool
     async def mode(value: Literal["on", "off"], quiet: bool) -> None:
         """Change mode."""
@@ -26,7 +26,7 @@ async def test_atomic_expands_only_finite_nonsensitive_addon_choices():
     async def free(value: str) -> None:
         """Read a value."""
 
-    @tool(sensitive_parameters=frozenset({"value"}))
+    @tool
     async def secret(value: Literal["a", "b"]) -> None:
         """Use a secret."""
 
@@ -35,7 +35,7 @@ async def test_atomic_expands_only_finite_nonsensitive_addon_choices():
             phone, [mode, free, secret], ToolsConfig(max_schema_combinations=4), native_names=()
         )
         options = await registry.atomic_tools(exclude={"wait"})
-        assert {a.action.name for a in options} == {"mode", "complete"}
+        assert {a.action.name for a in options} == {"mode", "secret", "complete"}
         assert [a.action.arguments for a in options if a.action.name == "mode"] == [
             {"quiet": False, "value": "off"},
             {"quiet": False, "value": "on"},
@@ -64,7 +64,7 @@ async def test_compiled_alias_projects_once_and_resolves_to_its_canonical_parent
         return (quiet,)
 
     class Settings(Extension):
-        @function(to_atomic=choices, sensitive_parameters=("mode",))
+        @function(to_atomic=choices)
         async def set_mode(self, mode: str) -> None:
             """Set the mode."""
             called.append(mode)

@@ -1415,7 +1415,7 @@ wheels = [
 [[package]]
 name = "mobilerun"
 version = "0.9.0"
-source = { git = "https://github.com/Cyro292/mobilerun.git?rev=d4ae6a35dcf7c5466acc980c45f9ec0090817053#d4ae6a35dcf7c5466acc980c45f9ec0090817053" }
+source = { git = "https://github.com/Cyro292/mobilerun.git?rev=0091f4844cc55c783eb7947ce9e2b4e5768619bc#0091f4844cc55c783eb7947ce9e2b4e5768619bc" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
@@ -1429,6 +1429,7 @@ dependencies = [
     { name = "mobilerun-sdk" },
     { name = "pillow" },
     { name = "platformdirs" },
+    { name = "posthog" },
     { name = "prompt-toolkit" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -1468,7 +1469,6 @@ dependencies = [
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
     { name = "pillow" },
-    { name = "posthog" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
@@ -1509,7 +1509,7 @@ requires-dist = [
     { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
     { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
     { name = "llama-index-workflows", specifier = ">=2.16.0" },
-    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=d4ae6a35dcf7c5466acc980c45f9ec0090817053" },
+    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=0091f4844cc55c783eb7947ce9e2b4e5768619bc" },
     { name = "mobilerun-core", git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" },
     { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
@@ -1519,7 +1519,6 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.40.0" },
     { name = "opentelemetry-sdk", specifier = ">=1.40.0" },
     { name = "pillow", specifier = ">=13.0.0" },
-    { name = "posthog", specifier = ">=6.7.6" },
     { name = "pydantic", specifier = ">=2.11.10" },
     { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
@@ -2134,16 +2133,17 @@ wheels = [
 
 [[package]]
 name = "posthog"
-version = "8.0.2"
+version = "8.15.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
+    { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ab/61/ba338586300466745ff07ab9a537c7264f267144e93be8f173790fee79a3/posthog-8.0.2.tar.gz", hash = "sha256:cd75439e82bd18a8b7d635a21d80625fbe8699eb95e4b51d272c3189648d1145", size = 1039689, upload-time = "2026-11-18T20:12:16.716Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/55/bad776f826322fe2f5d25c701f36f7f83f0ec2fbc31f50505ba5162d15a8/posthog-8.15.6.tar.gz", hash = "sha256:9b6d3605c91a64d11e04dace80e878a8cf849ef12ad972d52e14e6a46ba93274", size = 594009, upload-time = "2026-12-09T21:41:21.262Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/70/ca7efbc2f18cea23c0bde5e4de17ee43a42ff6527f1712016b568070abb8/posthog-8.0.2-py3-none-any.whl", hash = "sha256:31cc8bb39f986178db92f2f238524e78cebcd1a90035fecd3aba49fe1fff3e6e", size = 1191998, upload-time = "2026-11-18T20:12:14.31Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/69/abeae719ff03bd34acd73c22b7d64b9f46fa8999a2b44a1dd244d70dd068/posthog-8.15.6-py3-none-any.whl", hash = "sha256:f8e8e51ef317aea4c4bb56fb89c852e7baa3dcc3c2fe917af02602d6a8243aa8", size = 676060, upload-time = "2026-12-09T21:41:19.564Z" },
 ]
 
 [[package]]

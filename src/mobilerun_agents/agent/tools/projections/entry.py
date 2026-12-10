@@ -7,11 +7,8 @@ from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
-from mobilerun.core.credentials import CredentialProvider
 from mobilerun.core.extensions import Extension
 from mobilerun.core.extensions import Tool as FrameworkTool
-from mobilerun.core.mailbox import CloudMailbox
-from mobilerun.core.phone_number import CloudPhoneNumber
 from mobilerun_core import AsyncDevice
 from pydantic import BaseModel
 
@@ -22,7 +19,6 @@ from ..declarations.tool import Tool
 from ..models.metadata import ActionMetadata, Source
 from ..utils.naming.alias import model_name
 from ..utils.schema.arguments import argument_model
-from ..utils.schema.privacy import strip_sensitive_constraints
 from .registry_tool import RegistryTool
 
 # The model sees a closed subset with stricter options than the Python facade.
@@ -61,8 +57,6 @@ class ToolEntry:
     arguments: type[BaseModel] | None = None
     local: Tool | None = None
     extension: FrameworkTool | None = None
-    credential: bool = False
-    code_source: str | None = None
 
     def validate(self, arguments: dict[str, Any]) -> BaseModel:
         if self.extension is not None:
@@ -84,10 +78,6 @@ class ToolEntry:
                 self.extension.name if self.extension else canonical,
             }
         )
-
-    @property
-    def sensitive(self) -> bool:
-        return bool(self.tool.metadata.sensitive_parameters or self.credential)
 
     @classmethod
     def native(
@@ -152,16 +142,14 @@ class ToolEntry:
                 properties["output"] = {k: v for k, v in result_schema.items() if k != "$defs"}
                 if "$defs" in result_schema:
                     schema["$defs"] = result_schema["$defs"]
-        strip_sensitive_constraints(schema, member.sensitive_parameters)
         return cls(
             RegistryTool(
                 ActionMetadata(
                     name=model_name(name),
                     canonical_name=name,
                     description=description,
-                    fn_schema=None if member.sensitive_parameters else arguments,
+                    fn_schema=arguments,
                     input_schema=schema,
-                    sensitive_parameters=member.sensitive_parameters,
                 )
             ),
             arguments,
@@ -170,14 +158,6 @@ class ToolEntry:
 
     @classmethod
     def from_extension(cls, member: FrameworkTool, owner: Extension) -> ToolEntry:
-        _, _, method = member.canonical_name.partition(".")
-        # Listing returns only credential metadata; other vault calls may type secrets.
-        credential = isinstance(owner, CredentialProvider) and method != "list"
-        code_source = None
-        if isinstance(owner, CloudMailbox):
-            code_source = "mailbox"
-        elif isinstance(owner, CloudPhoneNumber):
-            code_source = "phone_number"
         return cls(
             RegistryTool(
                 ActionMetadata(
@@ -186,11 +166,8 @@ class ToolEntry:
                     description=member.description,
                     fn_schema=None,
                     input_schema=member.input_schema,
-                    sensitive_parameters=member.sensitive_parameters,
                     source=f"extension:{owner.name}",
                 )
             ),
             extension=member,
-            credential=credential,
-            code_source=code_source,
         )

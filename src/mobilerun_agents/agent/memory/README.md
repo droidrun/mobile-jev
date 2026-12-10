@@ -7,9 +7,8 @@
 When the executor workflow accepts a selection from the LLM, it stores the
 user prompt and the assistant's thought and calls as text. It never saves
 screenshots or provider tool-call metadata.
-On sensitive turns it stores only a masked prompt and the tool names, without
-thought or arguments. Before the next selection it scrubs newly recognized
-secrets from stored active and archived chat turns.
+Tool arguments, thoughts and screen text can contain sensitive values; the agent
+does not redact them.
 The planner and decision selector do not store chat history.
 
 **Contents:**
@@ -145,7 +144,7 @@ its oldest lines first. `progress` is not truncated (priority 0).
 ## Notes
 
 Add `notes` to either role's `blocks` list to render saved facts separately and
-give that role a `note(text)` tool. The tool trims whitespace, masks active
-secrets, and skips blank and duplicate notes. Neither role enables the block
+give that role a `note(text)` tool. The tool trims whitespace and skips blank
+or duplicate notes. Never use notes to store secrets. Neither role enables the block
 by default. The `goal` block still shows saved notes when no separate `notes`
 block is configured; this includes the planner's `set_plan` findings.

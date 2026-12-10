@@ -1,6 +1,5 @@
 """Environment snapshots preserve the existing runtime configuration rules."""
 
-import pytest
 from mobilerun.config import settings
 
 from mobilerun_agents.config import settings as agent_settings
@@ -17,13 +16,6 @@ def test_factories_return_fresh_snapshots(monkeypatch):
     assert settings.get_settings().MOBILERUN_CONFIG == "second.yaml"
     assert agent_old_settings.PHOENIX_PROJECT_NAME == "first"
     assert agent_settings.get_agent_settings().PHOENIX_PROJECT_NAME == "second"
-
-
-@pytest.mark.parametrize("value", ["", "true", "TRUE", "1", "yes", "y", "on", "maybe", " true "])
-def test_telemetry_flag_accepts_strings(monkeypatch, value):
-    monkeypatch.setenv("MOBILERUN_TELEMETRY_ENABLED", value)
-    snapshot = agent_settings.get_agent_settings()
-    assert snapshot.telemetry_enabled == (value.lower() in ("true", "1", "yes", "y"))
 
 
 def test_nonflag_empty_values_and_defaults(monkeypatch):

@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2] / "src" / "mobilerun_agents"
 
 PUBLIC = {
+    "mobilerun": {"telemetry"},
     "mobilerun.addons": {"plugins"},
     "mobilerun.addons.plugins": {"discover", "load_entry"},
     "mobilerun.cli.base": {"menu", "prompts"},
@@ -52,6 +53,7 @@ PUBLIC = {
     "mobilerun.logs.handlers": {"CLILogHandler"},
     "mobilerun.macro": {
         "MacroError",
+        "MacroMissingExtension",
         "MacroPlayer",
         "MacroStep",
         "build_macro",
@@ -59,23 +61,26 @@ PUBLIC = {
         "resolve_macro_path",
     },
     "mobilerun.macro.cli.replay": {"ReplayOptions", "replay_options", "run_replay"},
-    "mobilerun.macro.errors": {"MacroError", "MacroHandoffRefused", "MacroMismatch"},
+    "mobilerun.macro.errors": {"MacroError", "MacroMismatch"},
     "mobilerun.macro.operator": {"MacroOperator", "PlayerOptions"},
     "mobilerun.macro.player": {"MacroPlayer"},
-    "mobilerun.macro.utils": {"compare_states", "has_masked_arguments"},
+    "mobilerun.macro.utils": {"compare_states"},
     "mobilerun.models": {"Fingerprint"},
     "mobilerun.models.context": {"ContextItem", "JSONValue"},
-    "mobilerun.models.recording": {"Fingerprint", "RunStatus", "RunStep"},
+    "mobilerun.models.recording": {
+        "Fingerprint",
+        "RECORDING_SCHEMA_VERSION",
+        "RunStatus",
+        "RunStep",
+    },
     "mobilerun.models.results": {"ExecutionResult"},
     "mobilerun.models.screen": {"ModelGeometry", "ProjectedElement", "ScreenView"},
-    "mobilerun.utils.codes": {"verification_read_codes"},
     "mobilerun.utils.images": {
         "anthropic_resized_size",
         "fit_dimensions_to_max_side",
         "image_dimensions",
     },
     "mobilerun.utils.prompts": {"PromptLoader"},
-    "mobilerun.utils.redaction": {"Redactor", "mask_step_args", "redact", "secret_scope"},
 }
 
 TEMPORARY = {

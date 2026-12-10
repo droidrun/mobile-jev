@@ -14,7 +14,6 @@ from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
 from mobilerun.models.screen import ScreenView
 from mobilerun.utils.images import resize_image_to_dimensions_with_grid
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import Action, ScreenGeometry
 from PIL import Image
 
@@ -66,51 +65,6 @@ def image():
     stream = BytesIO()
     Image.new("RGB", (100, 200)).save(stream, "PNG")
     return stream.getvalue()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("protected", ["secure", "filtered-secure", "tainted"])
-@pytest.mark.parametrize("decision", [False, True])
-async def test_protected_pixels_do_not_reach_selector(image, protected, decision):
-    class Chat(LLMSelector):
-        async def _achat(self, messages, **kwargs):
-            assert not any(
-                isinstance(block, ImageBlock) for msg in messages for block in msg.blocks
-            )
-
-    class Model:
-        max_options = None
-        locates_points = False
-
-        async def decide(self, request):
-            assert request.screenshot is None
-            return Decision(option_index=0, confidence=1)
-
-    redactor = Redactor()
-    driver = FakeDriver(screenshot_bytes=image)
-    if protected == "secure":
-        driver.ui_tree["a11y_tree"][0]["isPassword"] = True
-    async with fake_device(driver=driver) as device:
-        if protected == "filtered-secure":
-            native = await device.observe(screenshot=True)
-            (target,) = native.elements
-            device.state_provider = ScriptedStateProvider(
-                replace(
-                    native, elements=(replace(target, password=True, bounds=None),), raw_state=None
-                )
-            )
-        screen = StepScreen(ScreenProvider(device, redactor=redactor))
-        snapshot = await screen.observe(screenshot=True)
-        if protected == "filtered-secure":
-            assert not snapshot.ui.elements
-        if protected == "tainted":
-            # Even a snapshot captured before a sensitive action must not be reused.
-            redactor.mark_sensitive()
-        registry = ToolRegistry.from_tools(
-            device, (), ToolsConfig(), native_names={"wait"}, screen=screen
-        )
-        turn = Turn(device=device, registry=registry, snapshot=snapshot)
-        await turn.select(DecisionSelector(Model()) if decision else Chat())
 
 
 @pytest.mark.anyio
@@ -311,10 +265,10 @@ async def test_llm_keeps_native_media_from_configured_memory():
 
 
 @pytest.mark.anyio
-async def test_llm_chat_history_does_not_store_sensitive_inputs():
+async def test_llm_chat_history_contains_selected_tool_arguments():
     declared = "fake-declared-secret"
 
-    @tool(sensitive_parameters=frozenset({"text"}))
+    @tool
     async def write_private(text: str) -> None:
         """Write a private value."""
 
@@ -341,27 +295,21 @@ async def test_llm_chat_history_does_not_store_sensitive_inputs():
         assert selected.calls[0].tool_kwargs == {"text": declared}
         assert await memory.aget_all() == []
         assert selected.chat_turn is not None
-        assert selected.chat_turn.assistant == "write_private"
-        assert selected.chat_turn.user == "***"
+        assert declared in selected.chat_turn.assistant
+        assert declared in selected.chat_turn.user
     finally:
         await memory.aclose()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("opaque", [True, False], ids=["opaque-screen", "type-secret"])
-async def test_sensitive_turn_keeps_call_names_only(opaque):
+async def test_vault_selection_preserves_other_calls_in_chat_history():
     marker = "fake-unrecognized-sensitive-value"
     ui = ScreenView(formatted_text=marker)
     device = fake_device()
-    if opaque:
-        ui._mask_projection = lambda _: True
-        name, parameter = "type", "text"
-        extensions = ()
-    else:
-        name, parameter = "vault__type_secret_work", "text"
-        extensions = (DictCredentials({"work": "fake-vault-secret"}, device=device),)
+    name, parameter = "vault__type_secret_work", "text"
+    extensions = (DictCredentials({"work": "fake-vault-secret"}, device=device),)
     typed = f'<invoke name="type"><parameter name="{parameter}">{marker}</parameter></invoke>'
-    calls = typed if opaque else f'<invoke name="{name}"></invoke>{typed}'
+    calls = f'<invoke name="{name}"></invoke>{typed}'
     registry = ToolRegistry.from_tools(
         device, (), ToolsConfig(), extensions=extensions, native_names={"type"}
     )
@@ -382,10 +330,9 @@ async def test_sensitive_turn_keeps_call_names_only(opaque):
         selection = await turn.select(Chat("off"))
         assert selection.calls[-1].tool_kwargs == {parameter: marker}
         assert selection.chat_turn is not None
-        assert [selection.chat_turn.user, selection.chat_turn.assistant] == [
-            "***",
-            name if opaque else f"{name}\ntype",
-        ]
+        assert marker in selection.chat_turn.user
+        assert marker in selection.chat_turn.assistant
+        assert name in selection.chat_turn.assistant
     finally:
         await memory.aclose()
 
@@ -675,7 +622,7 @@ async def test_selector_reports_only_debug_memory(kind, level, caplog):
 
     (detail,) = details
     assert "Find order\nfull block second line" in detail.text
-    console = ConsoleLog(lambda text: text)
+    console = ConsoleLog()
     console.event(Observed(step=31))
     console.event(detail)
     (compact,) = [message for message in caplog.messages if "memory: " in message]

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+from pydantic import SecretStr
 
 from mobilerun_agents.config.settings import (
     DEFAULT_LANGFUSE_BASE_URL,
@@ -28,7 +29,7 @@ _log = logging.getLogger(__name__)
 
 @dataclass
 class TracePipeline:
-    destination: tuple[str, ...]
+    destination: tuple[str | SecretStr, ...]
     provider: TracerProvider
     client: Langfuse | None
 
@@ -71,19 +72,15 @@ class TracePipeline:
         settings = get_agent_settings()
         backend = config.provider.lower()
         resource = Resource({})
+        destination: tuple[str | SecretStr, ...]
         if backend == "phoenix":
             destination = (backend, settings.PHOENIX_URL, settings.PHOENIX_PROJECT_NAME)
             if settings.PHOENIX_PROJECT_NAME:
                 resource = Resource({"openinference.project.name": settings.PHOENIX_PROJECT_NAME})
         elif backend == "langfuse":
             secrets = get_agent_secrets()
-            public_key, secret_key = secrets.LANGFUSE_PUBLIC_KEY, secrets.LANGFUSE_SECRET_KEY
-            key = config.langfuse_public_key or (
-                public_key.get_secret_value() if public_key is not None else None
-            )
-            secret = config.langfuse_secret_key or (
-                secret_key.get_secret_value() if secret_key is not None else None
-            )
+            key = config.langfuse_public_key or secrets.LANGFUSE_PUBLIC_KEY
+            secret = config.langfuse_secret_key or secrets.LANGFUSE_SECRET_KEY
             if not key or not secret:
                 _log.warning("Langfuse credentials missing; skipping trace")
                 return None
@@ -111,8 +108,12 @@ class TracePipeline:
             if backend == "langfuse":
                 from langfuse import Langfuse
 
+                assert key is not None and secret is not None
                 client = Langfuse(
-                    public_key=key, secret_key=secret, base_url=url, tracer_provider=provider
+                    public_key=key.get_secret_value(),
+                    secret_key=secret.get_secret_value(),
+                    base_url=url,
+                    tracer_provider=provider,
                 )
             else:
                 provider.add_span_processor(cls._phoenix_processor(settings.PHOENIX_URL))

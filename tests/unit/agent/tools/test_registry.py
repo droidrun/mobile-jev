@@ -275,7 +275,7 @@ async def test_unbound_vault_still_offers_metadata_but_cannot_type():
 
 
 @pytest.mark.anyio
-async def test_credential_atomic_groups_core_call_and_masks_later_rows(tmp_path):
+async def test_credential_atomic_records_reference_not_value(tmp_path):
     marker = "fixture-credential-value"
     driver = FakeDriver()
     async with (
@@ -285,14 +285,13 @@ async def test_credential_atomic_groups_core_call_and_masks_later_rows(tmp_path)
         vault = DictCredentials({"work": marker}, device=phone)
         tools = registry(phone, vault, native_names={"type"}, recorder=rec)
         turn = Turn(device=phone, registry=tools)
-        assert tools.is_sensitive_choice("vault__type_secret_work")
         assert (await execute_tool(turn, "vault__type_secret_work")).success
-        assert (await execute_tool(turn, "type", text=marker)).success
+        assert (await execute_tool(turn, "type", text="ordinary")).success
     text = (rec.run_dir / "steps.jsonl").read_text()
     assert marker not in text
     first, second = map(json.loads, text.splitlines())
     assert first["action"] == "extension_call" and first["ok"]
-    assert second["action"] == "type" and second["args"]["text"] == "***"
+    assert second["action"] == "type" and second["args"]["text"] == "ordinary"
     assert [entry[0] for entry in driver.calls].count("input_text") == 2
 
 
@@ -349,11 +348,8 @@ async def test_recorded_credential_alias_builds_and_replays_against_same_vault(
 
 
 @pytest.mark.anyio
-async def test_recorded_extension_input_alias_replays_and_sensitive_args_stay_masked(
-    tmp_path, monkeypatch
-):
+async def test_recorded_extension_input_alias_replays(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILERUN_MACRO_DIRECTORY", str(tmp_path / "macros"))
-    marker = "fixture-sensitive-value"
     seen = []
 
     class Service(Extension):
@@ -367,33 +363,20 @@ async def test_recorded_extension_input_alias_replays_and_sensitive_args_stay_ma
             """Accept a wire alias that differs from the serialization alias."""
             seen.append(text)
 
-        @function(sensitive_parameters=("token",))
-        async def audit(self, text: Annotated[str, Field(alias="wireText")], token: str) -> bool:
-            """Accept an aliased label and a sensitive value."""
-            return text == "audit" and token == marker
-
     service = Service()
     async with fake_device() as phone:
         async with ActionRecording(phone, runs_dir=tmp_path) as rec:
             tools = registry(phone, service, recorder=rec)
             turn = Turn(device=phone, registry=tools)
             assert (await execute_tool(turn, "bench__ping", wireText="ready")).success
-            assert (
-                await execute_tool(turn, "bench__audit", wireText="audit", token=marker)
-            ).success
         steps_path = rec.run_dir / "steps.jsonl"
         evidence = steps_path.read_text()
-        assert marker not in evidence
-        replayable, audit = map(json.loads, evidence.splitlines())
+        replayable = json.loads(evidence)
         macro_path = build_macro(steps_path, "wire-alias")
         steps = load_macro(macro_path)
         assert await MacroPlayer(phone, extensions=(service,)).replay_macro(steps)
     assert [step.action.arguments for step in steps] == [replayable["args"]]
     assert replayable["args"] == {"name": "bench.ping", "arguments": {"wireText": "ready"}}
-    assert audit["args"] == {
-        "name": "bench.audit",
-        "arguments": {"wireText": "audit", "token": "***"},
-    }
     assert seen == ["ready", "ready"]
 
 
@@ -434,9 +417,8 @@ async def test_recorded_atomic_input_alias_builds_and_replays(tmp_path, monkeypa
 
 
 @pytest.mark.anyio
-async def test_opaque_and_sensitive_atomics_are_audited_but_not_published(tmp_path, monkeypatch):
+async def test_opaque_atomic_is_not_recorded_or_published(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILERUN_MACRO_DIRECTORY", str(tmp_path / "macros"))
-    marker = "fixture-bound-sensitive-value"
 
     def opaque(bound):
         async def fixed() -> None:
@@ -444,35 +426,19 @@ async def test_opaque_and_sensitive_atomics_are_audited_but_not_published(tmp_pa
 
         return (fixed,)
 
-    def sensitive(bound):
-        async def bound_value() -> bool:
-            return await bound(marker)
-
-        return (bind_atomic(bound_value, {"token": marker}),)
-
     class Service(Bench):
         @function(to_atomic=opaque)
         async def fixed(self) -> None:
             """Perform an opaque action with the same name as its alias."""
 
-        @function(to_atomic=sensitive, sensitive_parameters=("token",))
-        async def read(self, token: str) -> bool:
-            return token == marker
-
     async with fake_device() as phone, ActionRecording(phone, runs_dir=tmp_path) as rec:
         tools = registry(phone, Service(), recorder=rec)
         turn = Turn(device=phone, registry=tools)
         assert (await execute_tool(turn, "bench__fixed")).success
-        assert (await execute_tool(turn, "bench__bound_value")).success
         assert (await execute_tool(turn, "bench__ping", text="ready")).success
     steps_path = rec.run_dir / "steps.jsonl"
-    assert marker not in steps_path.read_text()
-    opaque_row, sensitive_row, _ = map(json.loads, steps_path.read_text().splitlines())
-    assert opaque_row["ok"] and opaque_row["args"]["name"] == "bench.fixed"
-    assert sensitive_row["ok"] and sensitive_row["args"] == {
-        "name": "bench.read",
-        "arguments": {"token": "***"},
-    }
+    [row] = map(json.loads, steps_path.read_text().splitlines())
+    assert row["ok"] and row["args"]["name"] == "bench.ping"
     steps = load_macro(build_macro(steps_path, "safe-actions"))
     assert [step.action.arguments["name"] for step in steps] == ["bench.ping"]
 
@@ -503,18 +469,6 @@ def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch):
     assert "sms__messages" in tools.by_name
 
 
-def test_custom_vault_operation_is_sensitive_without_a_reserved_name():
-    class Vault(DictCredentials):
-        @function
-        async def enter_pin(self) -> None:
-            await self.type_secret("pin")
-
-    phone = fake_device()
-    tools = registry(phone, Vault({"pin": "fixture-pin"}, device=phone))
-    assert tools.is_sensitive_choice("vault__enter_pin")
-    assert not tools.is_sensitive_choice("vault__list")
-
-
 @pytest.mark.anyio
 async def test_mailbox_public_send_name_stays_blocked():
     class Outbox(Inbox):
@@ -535,18 +489,6 @@ async def test_mailbox_public_send_name_stays_blocked():
         assert not (
             await execute_tool(Turn(device=phone, registry=tools), "bench__forward")
         ).success
-
-
-def test_redacted_selection_masks_registered_secret_in_tool_id_without_changing_original():
-    tools = registry(fake_device(), Bench())
-    secret = "fixture-password"
-    tools.redactor.remember_sensitive(secret)
-    chosen = ToolSelection(
-        tool_id=f"id-{secret}-end", tool_name="bench__ping", tool_kwargs={"text": "ready"}
-    )
-    [safe], _ = tools.redact_selection([chosen], None)
-    assert safe.tool_id == "id-***-end"
-    assert chosen.tool_id == f"id-{secret}-end"
 
 
 @pytest.mark.anyio

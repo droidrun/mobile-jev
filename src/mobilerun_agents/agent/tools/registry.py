@@ -22,9 +22,6 @@ from mobilerun.core.extensions import (
 from mobilerun.core.mailbox import Mailbox
 from mobilerun.core.phone_number import PhoneNumber
 from mobilerun.core.runs import ActionRecording
-from mobilerun.models.context import JSONValue
-from mobilerun.utils.codes import verification_read_codes
-from mobilerun.utils.redaction import Redactor, mask_step_args, secret_scope
 from mobilerun_core import AsyncDevice, StaleElement
 from pydantic import BaseModel, ValidationError
 
@@ -40,16 +37,9 @@ from .declarations.tool import RunContext, Tool
 from .helpers.coordinates import CoordinateError, check_point, coordinate_pairs
 from .helpers.elements import tap_eligible
 from .helpers.errors import tool_error_summary
-from .models.results import ActionResult, Completion
+from .models.results import ActionResult
 from .projections.entry import ToolEntry
 from .utils.naming.alias import model_name
-from .utils.privacy.values import sensitive_values
-
-
-@dataclass
-class _RunPrivacy:
-    sensitive_seen: bool = False
-    next_codes: list[str] = field(default_factory=list, repr=False)
 
 
 @dataclass(frozen=True)
@@ -61,12 +51,10 @@ class ToolRegistry:
     decision_config: DecisionConfig
     screen: StepScreen | None = field(repr=False, compare=False)
     recorder: ActionRecording | None = field(repr=False, compare=False)
-    redactor: Redactor = field(repr=False, compare=False)
     _members: tuple[ToolEntry, ...] = field(repr=False)
     _blocked_sends: frozenset[str] = field(repr=False)
     by_name: Mapping[str, BaseTool] = field(init=False, repr=False)
     _entries: Mapping[str, ToolEntry] = field(init=False, repr=False)
-    _privacy: _RunPrivacy = field(default_factory=_RunPrivacy, repr=False, compare=False)
 
     @classmethod
     def from_tools(
@@ -80,16 +68,11 @@ class ToolRegistry:
         extensions: Sequence[Extension] = (),
         screen: StepScreen | None = None,
         recorder: ActionRecording | None = None,
-        redactor: Redactor | None = None,
         native_names: Collection[str] | None = None,
     ) -> ToolRegistry:
         """Compile and dispatch tools from the same checked extension instances."""
-        if recorder is not None:
-            if recorder.device is not device or (
-                redactor is not None and recorder.redactor is not redactor
-            ):
-                raise ValueError("Registry and recorder must share the device and redactor")
-            redactor = recorder.redactor
+        if recorder is not None and recorder.device is not device:
+            raise ValueError("Registry and recorder must share the device")
         extensions = tuple(extensions)
         owners = {extension.name: extension for extension in extensions}
         if len(owners) != len(extensions):
@@ -119,7 +102,6 @@ class ToolRegistry:
             decision_config or DecisionConfig(),
             screen,
             recorder,
-            redactor if redactor is not None else Redactor(),
             tuple(entries),
             frozenset(sends),
         )
@@ -149,7 +131,7 @@ class ToolRegistry:
         )
 
     def with_tools(self, tools: Sequence[Tool]) -> ToolRegistry:
-        """Expose additional tools without resetting run privacy."""
+        """Expose additional tools on this run."""
         return (
             replace(self, _members=(*self._members, *map(ToolEntry.from_local, tools)))
             if tools
@@ -157,22 +139,11 @@ class ToolRegistry:
         )
 
     @property
-    def has_sensitive(self) -> bool:
-        return any(entry.sensitive for entry in self._entries.values())
-
-    @property
     def requires_typed_completion(self) -> bool:
         complete = self.by_name.get("complete")
         return complete is not None and "output" in complete.metadata.get_parameters_dict().get(
             "properties", {}
         )
-
-    @property
-    def sensitive_seen(self) -> bool:
-        return self._privacy.sensitive_seen or self.redactor.sensitive_ui
-
-    def is_sensitive_choice(self, name: str) -> bool:
-        return (entry := self._entries.get(name)) is not None and entry.sensitive
 
     def tools(
         self, exclude: Collection[str] = (), include: Sequence[BaseTool] = ()
@@ -218,10 +189,8 @@ class ToolRegistry:
         try:
             entry.validate(call.tool_kwargs)
         except (ValidationError, ValueError, TypeError, ToolArgumentsError) as error:
-            if entry.tool.metadata.sensitive_parameters:
-                return f"Invalid arguments for {name}."
             detail = tool_error_summary(error, entry.arguments)
-            return self.redactor.redact(f"Invalid arguments for {name}: {detail}")
+            return f"Invalid arguments for {name}: {detail}"
         return None
 
     def resolve(self, call: SelectedCall) -> SelectedCall:
@@ -235,81 +204,21 @@ class ToolRegistry:
             change["tool_kwargs"] = {"seconds": self.config.wait_duration}
         return call.model_copy(update=change)
 
-    def _secrets(self, call: SelectedCall, entry: ToolEntry | None) -> tuple[str, ...]:
-        return (
-            tuple(
-                value
-                for key in entry.tool.metadata.sensitive_parameters
-                if key in call.tool_kwargs
-                for value in sensitive_values(call.tool_kwargs[key])
-            )
-            if entry is not None
-            else ()
-        )
-
-    def _safe_arguments(self, call: SelectedCall, entry: ToolEntry | None) -> dict[str, JSONValue]:
-        sensitive = entry.tool.metadata.sensitive_parameters if entry is not None else ()
-        return mask_step_args(
-            {key: "***" if key in sensitive else value for key, value in call.tool_kwargs.items()}
-        )
-
-    def redact_selection(
-        self, calls: list[SelectedCall], thought: str | None
-    ) -> tuple[list[SelectedCall], str | None]:
-        """Redact trace and event copies without modifying dispatched inputs."""
-        secrets = tuple(
-            secret
-            for call in calls
-            for secret in self._secrets(call, self._entries.get(call.tool_name))
-        )
-        with secret_scope(*secrets, redactor=self.redactor) as masks:
-            safe_calls = [
-                call.model_copy(
-                    update={
-                        "tool_id": masks.redact(call.tool_id),
-                        "tool_name": masks.redact(call.tool_name),
-                        "tool_kwargs": self._safe_arguments(
-                            call, self._entries.get(call.tool_name)
-                        ),
-                    }
-                )
-                for call in calls
-            ]
-            return safe_calls, masks.redact(thought) if thought is not None else None
-
-    def take_next_codes(self) -> list[str]:
-        codes, self._privacy.next_codes = self._privacy.next_codes, []
-        return codes
-
     async def execute(self, call: SelectedCall, ctx: RunContext) -> object:
         entry = self._entries.get(call.tool_name)
         if entry is None:
             raise ValueError("Unavailable tool")
-        self.redactor.remember_sensitive(self._secrets(call, entry))
-        uses_secret = any(self.redactor.redact(s) != s for s in sensitive_values(call.tool_kwargs))
-        if entry.sensitive or uses_secret:
-            self._privacy.sensitive_seen = True
-        if entry.credential or (call.tool_name == "type" and uses_secret):
-            self.redactor.mark_sensitive()
 
         def guard(info: ToolCallInfo) -> None:
             if info.canonical_name in self._blocked_sends:
                 raise ValueError("Sending messages requires host authorization")
 
-        with (
-            secret_scope(redactor=self.redactor),
-            tool_dispatch_guard(guard),
-        ):
+        with tool_dispatch_guard(guard):
             if entry.extension is not None:
                 return await self._invoke_extension(entry, call)
-            try:
-                parsed = entry.validate(call.tool_kwargs)
-            except (TypeError, ValueError):
-                if not entry.tool.metadata.sensitive_parameters:
-                    raise
-                raise ToolArgumentsError("Invalid arguments for sensitive tool") from None
+            parsed = entry.validate(call.tool_kwargs)
             if entry.local is not None:
-                return self._safe_result(await entry.local.invoke(ctx, self.device, parsed))
+                return await entry.local.invoke(ctx, self.device, parsed)
             return await self._invoke_native(entry.tool.metadata.canonical_name, ctx, dict(parsed))
 
     async def _invoke_extension(self, entry: ToolEntry, call: SelectedCall) -> ActionResult:
@@ -319,58 +228,24 @@ class ToolRegistry:
         try:
             async with AsyncExitStack() as stack:
                 receipt = None
-                if self.recorder is not None:
+                name = member.canonical_name
+                arguments = member.bound_arguments if member.is_atomic else call.tool_kwargs
+                if self.recorder is not None and arguments is not None:
                     member.validate_arguments(call.tool_kwargs)
-                    name = member.canonical_name
-                    if member.is_atomic:
-                        bound = member.bound_arguments
-                        if bound is None:
-                            name = member.name
-                            arguments: dict[str, JSONValue] = {"opaque": "***"}
-                        else:
-                            arguments = mask_step_args(dict(bound))
-                    else:
-                        # Keep validated input keys, not serialization aliases or defaults.
-                        arguments = self._safe_arguments(call, entry)
+                    # Keep validated input keys, not serialization aliases or defaults.
                     receipt = await stack.enter_async_context(
                         self.recorder.extension_call(name, arguments)
                     )
                 result = await member.invoke(call.tool_kwargs)
                 if receipt is not None:
                     receipt.set_result(False if result is False else None)
-            if entry.sensitive:
-                return ActionResult(result is not False, call.tool_name)
-            if entry.code_source is not None:
-                method = member.canonical_name.partition(".")[2]
-                self._privacy.next_codes.extend(
-                    code
-                    for code in verification_read_codes(entry.code_source, method, result)
-                    if self.redactor.redact(code) != code
-                )
             return self._summary(call.tool_name, result)
         except Exception as error:
-            return ActionResult(False, self.redactor.redact(tool_error_summary(error)))
-
-    def _safe_result(self, result: object) -> object:
-        match result:
-            case Completion(success=success, message=message, output=output):
-                return Completion(
-                    success,
-                    self.redactor.redact(message) if message is not None else None,
-                    output,  # The workflow validates the original shape before masking it.
-                )
-            case ActionResult(summary=summary):
-                return replace(result, summary=self.redactor.redact(summary))
-            case str():
-                return self.redactor.redact(result)
-            case None | bool():
-                return result
-            case _:
-                return self.redactor.redact(str(result))
+            return ActionResult(False, tool_error_summary(error))
 
     def _summary(self, title: str, result: object) -> ActionResult:
         suffix = "" if result is None or result is True else f" → {result!r}"
-        return ActionResult(result is not False, self.redactor.redact(title + suffix))
+        return ActionResult(result is not False, title + suffix)
 
     async def _invoke_native(
         self, name: str, ctx: RunContext, args: dict[str, Any]
@@ -432,6 +307,6 @@ class ToolRegistry:
             result = await getattr(self.device, name)(**args)
             return self._summary(title, result)
         except CoordinateError as error:
-            return ActionResult(False, self.redactor.redact(str(error)))
+            return ActionResult(False, str(error))
         except Exception as error:
-            return ActionResult(False, self.redactor.redact(tool_error_summary(error)))
+            return ActionResult(False, tool_error_summary(error))

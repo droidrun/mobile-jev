@@ -2,7 +2,6 @@ import asyncio
 from threading import Event
 
 import pytest
-from mobilerun.utils.redaction import Redactor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -62,14 +61,8 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         return prompt
 
     async def exercise():
-        redactor = Redactor()
-        async with tracing.trace_run(
-            TracingConfig(enabled=True), "first", redactor=redactor
-        ) as run:
-            redactor.remember_sensitive("fixture-password")
-            from opentelemetry.trace import get_current_span
 
-            get_current_span().set_attribute("agent.test", "Password fixture-password")
+        async with tracing.trace_run(TracingConfig(enabled=True), "first") as run:
             select_action("secret")
             run.finish(True, 2)
         select_action("outside")
@@ -83,7 +76,6 @@ def test_phoenix_only_records_scoped_llamaindex_spans(monkeypatch):
         assert child.parent.span_id == root.context.span_id
         assert child.attributes["session.id"] == "first"
         assert root.attributes["agent.success"] is True and root.attributes["agent.steps"] == 2
-        assert root.attributes["agent.test"] == "Password ***"
         assert "secret" not in str(child.attributes)
     finally:
         LlamaIndexInstrumentor().uninstrument()

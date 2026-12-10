@@ -7,7 +7,6 @@ import pytest
 from llama_index.core.tools import ToolSelection
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
-from mobilerun.utils.redaction import Redactor, secret_scope
 from mobilerun_core import Action
 from workflows import Context, Workflow, step
 from workflows.context.serializers import JsonSerializer
@@ -76,31 +75,8 @@ def test_live_observation_keeps_prefilled_password_field_targetable():
 
     snapshot = asyncio.run(check())
     field = snapshot.ui.element(1)
-    assert field is not None and field.label == "***"
-    assert '1. "***" - (10,10,70,30)' in snapshot.ui.formatted_text
-    assert marker not in snapshot.ui.formatted_text and marker not in snapshot.ui.focused_text
-
-
-def test_observation_keeps_image_but_masks_active_secret_in_live_text():
-    marker = "fixture-active-scope-canary"
-
-    async def run():
-        async with fake_device(driver=FakeDriver()) as device:
-            native = await device.observe(screenshot=True)
-            scripted = ScriptedStateProvider(replace(native, focused_text=marker))
-            device.state_provider = scripted
-            redactor = Redactor()
-            redactor.remember_sensitive((marker,))
-            screen = StepScreen(ScreenProvider(device, redactor=redactor))
-            with secret_scope(redactor=redactor):
-                snapshot = await screen.observe(screenshot=True)
-                assert marker not in snapshot.model_dump_json()
-                assert snapshot.ui.focused_text == "***"
-                live = screen.current(snapshot)
-                assert live is not None and live.screenshot
-            assert device.state_provider is scripted
-
-    asyncio.run(run())
+    assert field is not None and field.label == marker
+    assert marker in snapshot.ui.formatted_text
 
 
 class AgentProbe(Workflow):

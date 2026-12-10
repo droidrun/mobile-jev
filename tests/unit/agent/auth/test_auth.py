@@ -3,6 +3,7 @@ from dataclasses import fields
 
 import pytest
 from mobilerun.errors import CredentialFormatError
+from pydantic import SecretStr
 
 from mobilerun_agents.agent.auth import Credential, CredentialMissing, resolve, store
 
@@ -30,10 +31,10 @@ async def test_priority_and_missing(monkeypatch):
         "You can also save a key with `mobilerun agent providers add`."
     )
     store.save_key("typesafe", "saved")
-    assert await resolve("typesafe") == Credential("typesafe", api_key="saved")
+    assert await resolve("typesafe") == Credential("typesafe", api_key=SecretStr("saved"))
     monkeypatch.setenv("TYPESAFE_API_KEY", "env")
-    assert (await resolve("typesafe")).api_key == "env"
-    assert (await resolve("typesafe", "explicit")).api_key == "explicit"
+    assert (await resolve("typesafe")).api_key == SecretStr("env")
+    assert (await resolve("typesafe", "explicit")).api_key == SecretStr("explicit")
 
 
 @pytest.mark.anyio
@@ -59,7 +60,7 @@ def test_store_atomic_private(tmp_path, monkeypatch):
     monkeypatch.setattr(store.os, "replace", fail_replace)
     with pytest.raises(OSError):
         store.save_key("openai", "after")
-    assert store.load("openai").api_key == "before"
+    assert store.load("openai").api_key == SecretStr("before")
     assert list(path.parent.iterdir()) == [path]
     with pytest.raises(ValueError):
         store.save_key("../escape", "after")

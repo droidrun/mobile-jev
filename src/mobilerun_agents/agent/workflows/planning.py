@@ -36,7 +36,6 @@ from mobilerun_agents.agent.tools.helpers.errors import tool_error_summary
 from mobilerun_agents.config.user_config import AgentConfig, MemoryConfig, MobileConfig
 
 from .agent import AgentWorkflow
-from .core.privacy import mask_value
 from .core.snapshot import StepSnapshot
 from .core.state import (
     ActionRecord,
@@ -47,7 +46,7 @@ from .core.state import (
     SubgoalResult,
     TerminalStatus,
 )
-from .resources import MemoryResource, RunSession, SessionResource, run_resources, screen_location
+from .resources import MemoryResource, SessionResource, run_resources, screen_location
 
 _log = logging.getLogger(__name__)
 
@@ -151,7 +150,6 @@ class PlanningWorkflow(Workflow):
         ctx: Context[PlanningState],
         state: PlanningState,
         outcome: Outcome,
-        session: RunSession,
     ) -> StopEvent:
         ctx.write_event_to_stream(
             Finished(
@@ -160,7 +158,7 @@ class PlanningWorkflow(Workflow):
                 planner_turns=state.planner_turns,
             )
         )
-        return StopEvent(result=outcome.redacted(session.redactor))
+        return StopEvent(result=outcome)
 
     @step
     async def observe(
@@ -174,7 +172,7 @@ class PlanningWorkflow(Workflow):
         match ev:
             case Begin(goal=goal, max_steps=max_steps):
                 state = PlanningState(
-                    goal=session.redactor.redact(goal),
+                    goal=goal,
                     max_steps=max_steps or self.config.planning_max_steps,
                     executor=executor_kind(self.executor),
                 )
@@ -243,14 +241,9 @@ class PlanningWorkflow(Workflow):
                         continue
                     with recording_scope(enabled=False):
                         try:
-                            feedback = str(
-                                mask_value(
-                                    str(await registry.execute(call, ctx)),
-                                    session.redactor,
-                                )
-                            )
+                            feedback = str(await registry.execute(call, ctx))
                         except Exception as exc:
-                            feedback = session.redactor.redact(tool_error_summary(exc))
+                            feedback = tool_error_summary(exc)
                     state = await ctx.store.get_state()
                 case Plan(subgoals=subgoals, findings=findings):
                     if complete_only:
@@ -260,9 +253,9 @@ class PlanningWorkflow(Workflow):
                         repair = "set_plan requires a non-empty list of subgoals"
                         ctx.write_event_to_stream(Detail(section="planning", text=repair))
                         continue
-                    first, *state.plan = (session.redactor.redact(goal) for goal in subgoals)
+                    first, *state.plan = subgoals
                     for finding in findings:
-                        finding = session.redactor.redact(finding.strip())
+                        finding = finding.strip()
                         if finding and finding not in state.notes:
                             state.notes.append(finding)
                     await ctx.store.set_state(state)
@@ -294,10 +287,9 @@ class PlanningWorkflow(Workflow):
                                         success=False, message=repair, reason="output_attempts"
                                     )
                                 ),
-                                session,
                             )
                         continue
-                    return self._stop(ctx, state, outcome, session)
+                    return self._stop(ctx, state, outcome)
         await ctx.store.set_state(state)
         return self._stop(
             ctx,
@@ -307,7 +299,6 @@ class PlanningWorkflow(Workflow):
                     success=False, message="Step limit reached", reason="max_steps"
                 )
             ),
-            session,
         )
 
     @step

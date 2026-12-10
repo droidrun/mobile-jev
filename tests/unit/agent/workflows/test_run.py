@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import asdict
@@ -12,7 +11,6 @@ from llama_index.core.memory import Memory
 from mobilerun.core.extensions import Extension, function
 from mobilerun.core.runs import ActionRecording, recording_scope
 from mobilerun.core.screen import ScreenProvider
-from mobilerun.utils.redaction import Redactor, secret_scope
 from mobilerun_core import AsyncDevice, NoFocusedInput
 from PIL import Image
 from pydantic import BaseModel, field_validator
@@ -121,7 +119,7 @@ async def run(
         on_write()
         return text
 
-    @tool(sensitive_parameters=frozenset({"text"}))
+    @tool
     async def write_sensitive(text: str, phone: AsyncDevice) -> str:
         """Write a sensitive value."""
         await phone.type(text)
@@ -136,15 +134,15 @@ async def run(
     memory = RunMemory.for_executor(MobileConfig(), driver.platform)
     try:
         async with AsyncExitStack() as stack:
-            redactor = Redactor()
+
             rec = None
             if record:
                 rec = await stack.enter_async_context(
-                    ActionRecording(device, runs_dir=tmp_path / "runs", redactor=redactor)
+                    ActionRecording(device, runs_dir=tmp_path / "runs")
                 )
             stack.enter_context(recording_scope(enabled=not veto))
-            stack.enter_context(secret_scope(redactor=redactor))
-            screen = StepScreen(ScreenProvider(device, redactor=redactor))
+
+            screen = StepScreen(ScreenProvider(device))
             registry = ToolRegistry.from_tools(
                 device,
                 [write, write_sensitive, tap_twice],
@@ -153,9 +151,8 @@ async def run(
                 extensions=extensions,
                 screen=screen,
                 recorder=rec,
-                redactor=redactor,
             )
-            session = RunSession(device, screen, registry, rec, redactor)
+            session = RunSession(device, screen, registry, rec)
             workflow = AgentWorkflow(
                 selector, resource_manager=await run_resources(session, memory), **settings
             )
@@ -365,36 +362,6 @@ def test_action_retains_projection_not_selected_screenshot(tmp_path, monkeypatch
     assert "screenshot" not in state.actions[0].before.model_dump()
 
 
-def test_abstention_metadata_masks_a_known_value(tmp_path, monkeypatch):
-    from mobilerun_agents.agent.workflows.core.state import JevAbstention
-
-    marker = "fixture-sensitive-abstention"
-
-    class AbstainAfterTyping(Selector):
-        async def select(self, ctx, device, memory, registry):
-            if not (await ctx.store.get_state()).actions:
-                return await super().select(ctx, device, memory, registry)
-            return Selection(
-                abstained=True,
-                jev_abstention=JevAbstention(
-                    choice="abstain",
-                    confidence=None,
-                    target_confidence=None,
-                    cutoff=0.8,
-                    thought=f"Echo: {marker}",
-                    choices=f"Choice: {marker}",
-                ),
-            )
-
-    selector = AbstainAfterTyping([call("write_sensitive", text=marker)], lambda _: None)
-    result, state, *_ = asyncio.run(
-        run(tmp_path, monkeypatch, [], [], selector=selector, has_tree=True)
-    )
-    assert result.status.reason == "abstained"
-    assert marker not in result.model_dump_json()
-    assert marker not in state.model_dump_json()
-
-
 def test_record_and_memory_use_the_base_action_name(tmp_path, monkeypatch):
     selected = call("bench__ping", text="ready")
     result, state, _, _, selector = asyncio.run(
@@ -513,7 +480,7 @@ def test_acted_links_each_tool_to_its_committed_primitives(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("record", [False, True])
-def test_sensitive_action_does_not_expose_its_value(tmp_path, monkeypatch, record):
+def test_sensitive_action_keeps_selection_payload(tmp_path, monkeypatch, record):
     from mobilerun_agents.agent.events import Acted, Selected
 
     value = "fixture-sensitive-input"
@@ -524,18 +491,12 @@ def test_sensitive_action_does_not_expose_its_value(tmp_path, monkeypatch, recor
     assert result.status.success and [name for name, *_ in phone.calls].count("input_text") == 1
     event = next(event for event in events if isinstance(event, Acted))
     assert event.step_ids == ([1] if record else [])
-    assert event.action.action.arguments == {"text": "***"}
-    assert value not in event.action.model_dump_json()
-    assert all(
-        value not in event.model_dump_json() for event in events if isinstance(event, Selected)
-    )
-    assert value not in state.model_dump_json()
-    assert value not in repr([asdict(message) for message in selector.history[-1]])
+    assert event.action.action.arguments == {"text": value}
+    assert any(value in event.model_dump_json() for event in events if isinstance(event, Selected))
+    assert value in state.model_dump_json()
     if record:
         [steps] = (tmp_path / "runs").glob("*/steps.jsonl")
-        assert json.loads(steps.read_text())["args"]["text"] == "***"
-        assert value not in steps.read_text()
-        assert {path.name for path in steps.parent.iterdir()} == {"run.json", "steps.jsonl"}
+        assert value in steps.read_text()
     assert phone.captures == 2
     assert not list(tmp_path.rglob("*.png"))
     assert '"screenshot":' not in state.model_dump_json()
@@ -725,52 +686,6 @@ def test_workflow_commits_only_accepted_llm_turns(tmp_path, monkeypatch):
     assert "Call exactly one tool" in selector.stored[2][0].content
 
 
-def test_workflow_scrubs_a_newly_registered_secret_before_replay(tmp_path, monkeypatch):
-    from mobilerun_agents.agent.action_selector.llm.base import LLMSelector
-
-    secret = "fixture-password"
-
-    class Chat(LLMSelector):
-        async def select(self, ctx, device, memory, registry):
-            self.memory = memory._source
-            self.redactor = registry.redactor
-            return await super().select(ctx, device, memory, registry)
-
-        async def _achat(self, messages, **kwargs):
-            if self.redactor.redact(secret) == secret:
-                thought = f"Found {secret}."
-                reply = '<invoke name="write"><parameter name="text">learn</parameter></invoke>'
-            else:
-                stored = await self.memory.aget_all()
-                assert len(stored) == 2
-                assert all(secret not in msg.model_dump_json() for msg in (*stored, *messages))
-                assert "Found ***." in stored[1].content
-                thought = "Done."
-                reply = (
-                    '<invoke name="complete"><parameter name="success">true</parameter>'
-                    '<parameter name="message">done</parameter></invoke>'
-                )
-            return ChatResponse(
-                message=ChatMessage(
-                    role="assistant",
-                    content=f"{thought} <function_calls>{reply}</function_calls>",
-                )
-            )
-
-    selector = Chat("off")
-    result, _, _, _, _ = asyncio.run(
-        run(
-            tmp_path,
-            monkeypatch,
-            [],
-            [],
-            selector=selector,
-            on_write=lambda: selector.redactor.remember_sensitive(secret),
-        )
-    )
-    assert result.status.success
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("oversize", [False, True])
 async def test_ollama_default_window_caps_accepted_chat_history(tmp_path, monkeypatch, oversize):
@@ -941,7 +856,7 @@ def test_untracked_tool_exception_text_is_not_in_public_artifacts(tmp_path, monk
         raise RuntimeError(f"https://example.invalid/?api_key={marker}")
 
     cfg = MobileConfig()
-    cfg.analytics.enabled = cfg.tracing.enabled = False
+    cfg.tracing.enabled = False
     monkeypatch.setenv("MOBILERUN_RUNS_DIR", str(tmp_path / "runs"))
     monkeypatch.setenv("MOBILERUN_RUN_SCREEN_MODE", "none")
     monkeypatch.setenv("MOBILERUN_MACRO_DIRECTORY", str(tmp_path / "macros"))
@@ -963,7 +878,7 @@ def test_rejected_output_is_not_echoed_in_public_answer(tmp_path, monkeypatch):
 
     cfg = MobileConfig()
     cfg.agent.max_output_validation_attempts = 1
-    cfg.analytics.enabled = cfg.tracing.enabled = False
+    cfg.tracing.enabled = False
     selector = Selector(
         [complete(output={"count": "FAKE_INVALID_OUTPUT_SECRET"})], lambda state: None
     )
@@ -989,7 +904,7 @@ def test_rejected_output_mapping_key_is_kept_in_live_memory_but_not_feedback():
     marker = "FAKE_MAPPING_KEY_SECRET"
     cfg = MobileConfig()
     cfg.agent.max_output_validation_attempts = 2
-    cfg.analytics.enabled = cfg.tracing.enabled = False
+    cfg.tracing.enabled = False
     rejected = complete(output={"results": [{"counts": {marker: "bad"}}]})
     selector = Selector([rejected, rejected], lambda _: None)
     with ConfigLoader.override(cfg):
@@ -1085,13 +1000,11 @@ async def test_reused_workflow_passes_the_current_registry():
     phone = fake_device()
 
     async def resources(member):
-        redactor = Redactor()
-        screen = StepScreen(ScreenProvider(phone, redactor=redactor))
-        registry = ToolRegistry.from_tools(
-            phone, [member], ToolsConfig(), screen=screen, redactor=redactor
-        )
+
+        screen = StepScreen(ScreenProvider(phone))
+        registry = ToolRegistry.from_tools(phone, [member], ToolsConfig(), screen=screen)
         return await run_resources(
-            RunSession(phone, screen, registry, None, redactor), Memory.from_defaults()
+            RunSession(phone, screen, registry, None), Memory.from_defaults()
         )
 
     manager = await resources(first)

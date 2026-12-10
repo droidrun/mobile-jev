@@ -35,7 +35,7 @@ def no_replay_client(monkeypatch):
     monkeypatch.setattr(base_replay_module, "open_client", fail)
 
 
-def wait(seconds, *, schema_version=2):
+def wait(seconds, *, schema_version=3):
     return {
         "schema_version": schema_version,
         "i": 1,
@@ -173,7 +173,7 @@ def test_mismatch_repair_only_approves_offered_indexed_taps_during_handoff(
     path = write_macro(
         [
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "i": 1,
                 "action": "tap",
                 "args": {"x": 5, "y": 5},
@@ -239,7 +239,7 @@ def test_direct_agent_replay_preflights_commerce_before_opening(
     path = write_macro(
         [
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "i": 1,
                 "action": "extension_call",
                 "args": {"name": "sms.send", "arguments": {}},
@@ -286,7 +286,7 @@ def sms_replay(write_macro, monkeypatch):
     path = write_macro(
         [
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "i": 1,
                 "action": "extension_call",
                 "args": {
@@ -363,4 +363,4 @@ def test_schema_one_requires_rerecording_before_open(write_macro, no_replay_clie
     path = write_macro([wait(0, schema_version=1)])
     result = CliRunner().invoke(macro_agent, ["replay", str(path), "--dry-run"])
     assert result.exit_code != 0
-    assert "recorded with an older Mobilerun; re-record it" in f"{result.output}{result.exception}"
+    assert "record it again with this version" in f"{result.output}{result.exception}"

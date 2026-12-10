@@ -2,6 +2,7 @@ import os
 from dataclasses import dataclass, field
 
 from mobilerun.errors import CredentialNotFoundError
+from pydantic import SecretStr
 
 from . import store
 
@@ -13,7 +14,7 @@ class CredentialMissing(CredentialNotFoundError):
 @dataclass(frozen=True)
 class Credential:
     provider: str
-    api_key: str = field(repr=False)
+    api_key: SecretStr = field(repr=False)
 
 
 def key_variables(provider: str) -> tuple[str, ...]:
@@ -33,12 +34,12 @@ def environment_key_variable(provider: str) -> str | None:
     return next((name for name in key_variables(provider) if os.environ.get(name)), None)
 
 
-async def resolve(provider: str, api_key: str | None = None) -> Credential:
+async def resolve(provider: str, api_key: str | SecretStr | None = None) -> Credential:
     provider = store.provider_name(provider)
     if api_key:
-        return Credential(provider, api_key=api_key)
+        return Credential(provider, SecretStr(api_key) if isinstance(api_key, str) else api_key)
     if env := environment_key_variable(provider):
-        return Credential(provider, api_key=os.environ[env])
+        return Credential(provider, SecretStr(os.environ[env]))
     saved = store.load(provider)
     if saved:
         return Credential(provider, saved.api_key)

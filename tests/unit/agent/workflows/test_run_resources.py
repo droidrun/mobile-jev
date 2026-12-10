@@ -1,7 +1,6 @@
 import asyncio
 
 from mobilerun.core.screen import ScreenProvider
-from mobilerun.utils.redaction import Redactor
 from workflows import Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
@@ -51,12 +50,10 @@ def test_prebuilt_resources_are_injected_per_workflow_and_child():
         device = fake_device()
         first = RunMemory.for_executor(MobileConfig(), "android")
         child = RunMemory.for_executor(MobileConfig(), "android")
-        redactor = Redactor()
-        screen = StepScreen(ScreenProvider(device, redactor=redactor))
-        registry = ToolRegistry.from_tools(
-            device, (), MobileConfig().tools, redactor=redactor, screen=screen
-        )
-        session = RunSession(device, screen, registry, None, redactor)
+
+        screen = StepScreen(ScreenProvider(device))
+        registry = ToolRegistry.from_tools(device, (), MobileConfig().tools, screen=screen)
+        session = RunSession(device, screen, registry, None)
         parent_flow = Probe(resource_manager=await run_resources(session, first))
         child_flow = Probe(resource_manager=await run_resources(session, child))
         assert await asyncio.gather(parent_flow.run(), child_flow.run()) == [

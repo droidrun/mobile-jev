@@ -253,7 +253,7 @@ def test_catalog_runs_with_fakes(
     phone, history, decisions = fake_device(driver=driver), [], []
     number = FakeSMS(phone)
     config = MobileConfig()
-    config.analytics.enabled = config.tracing.enabled = config.agent.streaming = False
+    config.tracing.enabled = config.agent.streaming = False
     verification = name in {"phone_number", "mailbox"}
     config.recording.enabled = not verification
     monkeypatch.setitem(demo, "DEBUG", verification)

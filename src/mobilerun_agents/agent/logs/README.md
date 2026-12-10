@@ -16,4 +16,4 @@ Debug shows a short memory summary per selection, even without recording. The co
 
 If an agent or subgoal completes without a message, the consumer renders a display-only default from the configured completion prompt. The workflow state still contains `null`.
 
-**Depends on / used by:** The operator routes events to `ConsoleLog(redact)` and supplies the redactor used for console messages.
+**Depends on / used by:** The operator routes workflow events to `ConsoleLog()`.

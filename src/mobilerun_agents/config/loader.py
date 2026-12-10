@@ -152,6 +152,10 @@ class ConfigLoader:
     @classmethod
     def _write_config(cls, config: MobileConfig, path: Path, *, imported: bool = False) -> Path:
         data = cls.to_dict(config)
+        # Preserve explicitly configured keys only when persisting this private file.
+        for field in ("langfuse_public_key", "langfuse_secret_key"):
+            if key := getattr(config.tracing, field):
+                data.setdefault("tracing", {})[field] = key.get_secret_value()
         try:
             previous = cls.parse_yaml(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):

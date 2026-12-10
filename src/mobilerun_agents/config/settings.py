@@ -34,12 +34,6 @@ class AgentSettings(_Environment):
     MOBILERUN_OLLAMA_DEFAULT_CONTEXT_WINDOW: int = 32768
     """Ollama default context window."""
 
-    MOBILERUN_POSTHOG_HOST: str = "https://eu.i.posthog.com"
-    """Posthog host."""
-
-    MOBILERUN_POSTHOG_PROJECT_API_KEY: str = "phc_XyD3HKIsetZeRkmnfaBughs8fXWYArSUFc30C0HmRiO"  # fmt: skip
-    """Posthog project api key."""
-
     MOBILERUN_MINIMAX_BASE_URL_GLOBAL: str = "https://api.minimax.io/v1"
     """Minimax base url global."""
 
@@ -55,9 +49,6 @@ class AgentSettings(_Environment):
     MOBILERUN_GROK_BASE_URL: str = "https://api.x.ai/v1"
     """Grok base url."""
 
-    MOBILERUN_TELEMETRY_ENABLED: str | None = None
-    """Telemetry enabled."""
-
     PHOENIX_URL: str = "http://0.0.0.0:6006"
     """Phoenix url."""
 
@@ -69,11 +60,6 @@ class AgentSettings(_Environment):
 
     LANGFUSE_BASE_URL: str | None = None
     """Langfuse base url."""
-
-    @property
-    def telemetry_enabled(self) -> bool:
-        value = self.MOBILERUN_TELEMETRY_ENABLED
-        return value is None or value.lower() in ("true", "1", "yes", "y")
 
     @property
     def langfuse_url(self) -> str | None:

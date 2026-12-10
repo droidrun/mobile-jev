@@ -17,7 +17,7 @@ dependencies = [
   "llama-index-llms-openrouter>=0.7.0", "google-genai>=2.34.0",
   "opentelemetry-exporter-otlp-proto-http>=1.40.0", "opentelemetry-sdk>=1.40.0",
   "openinference-instrumentation-llama-index>=3.0.0", "openinference-instrumentation>=0.1.83",
-  "posthog>=6.7.6", "filelock>=4.2.1", "jinja2>=3.1.6",
+  "filelock>=4.2.1", "jinja2>=3.1.6",
   "pydantic>=2.11.10", "pydantic-settings>=2.16.0", "rich>=14.1.0",
   "httpx>=0.27.0", "click>=8.1", "PyYAML>=6.0", "typing-extensions>=4.12",
   "openai>=2.0.0",
@@ -40,7 +40,7 @@ sources = ["src"]
 include = ["/src", "/pyproject.toml", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/AGENTS.md", "/LICENSE", "/scripts", "/tests", "/uv.lock"]
 
 [tool.uv.sources]
-mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", rev = "d4ae6a35dcf7c5466acc980c45f9ec0090817053" }
+mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", rev = "0091f4844cc55c783eb7947ce9e2b4e5768619bc" }
 mobilerun-core = { git = "https://github.com/droidrun/mobilerun-core.git", rev = "c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" }
 
 [tool.pytest.ini_options]

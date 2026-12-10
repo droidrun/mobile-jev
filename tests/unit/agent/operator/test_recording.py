@@ -7,10 +7,8 @@ from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
 from mobilerun.errors.operators import ExtensionBindError
 from mobilerun.models.results import ExecutionResult
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import ActionHooksAlreadyInstalledError
-from pydantic import BaseModel
-from workflows import Context, Workflow, step
+from workflows import Workflow, step
 from workflows.events import StartEvent, StopEvent
 
 from mobilerun_agents.agent.operators.consumers import execute_workflow
@@ -27,8 +25,7 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("shared_redactor", [False, True])
-async def test_recording_operator_rejects_vault_bound_to_another_device(shared_redactor):
+async def test_recording_operator_rejects_vault_bound_to_another_device():
     driver = FakeDriver()
     async with fake_device(driver=driver) as phone_a, fake_device() as phone_b:
         vault = DictCredentials({"login": "synthetic-value"}, device=phone_a)
@@ -41,9 +38,8 @@ async def test_recording_operator_rejects_vault_bound_to_another_device(shared_r
                 return ExecutionResult(success=True, device=device.device_id)
 
         operator = VaultOperator(extensions=[vault])
-        options = {"redactor": Redactor()} if shared_redactor else {}
         with pytest.raises(ExtensionBindError, match="bound to a different device"):
-            await operator.do(phone_b, "Enter a saved credential", **options)
+            await operator.do(phone_b, "Enter a saved credential")
 
         assert executions == []
         assert [verb for verb, _, _ in driver.calls] == []
@@ -69,7 +65,7 @@ async def test_recording_precedence(monkeypatch, tmp_path, explicit, env, yaml, 
     path = tmp_path / "agents.yaml"
     path.write_text(f"recording:\n  enabled: {str(yaml).lower()}\n")
     config = ConfigLoader.load(str(path))
-    async with recording_session(phone, explicit, config) as (recorder, _, owned):
+    async with recording_session(phone, explicit, config) as (recorder, owned):
         assert owned is expected
         if expected:
             assert recorder.device is phone
@@ -102,13 +98,13 @@ async def test_explicit_borrowing_preserves_hooks_and_respects_parent_scope(tmp_
             async with recording_session(phone, True, config):
                 pytest.fail("An unannounced recorder must not be replaced")
         async with recording_session(phone, True, config, recorder=recorder) as session:
-            assert session == (recorder, recorder.redactor, False)
+            assert session == (recorder, False)
             with recorder.collect_steps() as ids:
                 await phone.tap(10, 20)
         assert ids == [1]
         with recording_scope(enabled=False):
             async with recording_session(phone, True, config, recorder=recorder) as session:
-                assert session == (None, recorder.redactor, False)
+                assert session == (None, False)
                 await phone.tap(10, 20)
         await phone.tap(10, 20)
         assert recorder.step_index == 2
@@ -131,9 +127,8 @@ async def test_auto_recorder_records_action_without_observing_device(monkeypatch
     driver = FakeDriver()
     phone = fake_device(driver=driver)
     config = SimpleNamespace(recording=SimpleNamespace(enabled=True))
-    async with recording_session(phone, None, config) as (recorder, redactor, owned):
+    async with recording_session(phone, None, config) as (recorder, owned):
         assert recorder is not None and recorder.device is phone and owned
-        assert recorder.redactor is redactor
         await phone.type("fixture")
         recorder.finish("succeeded")
     assert [name for name, _, _ in driver.calls] == ["input_text"]
@@ -149,19 +144,16 @@ async def test_auto_recorder_records_action_without_observing_device(monkeypatch
 
 
 @pytest.mark.anyio
-async def test_full_evidence_records_sensitive_screen_and_isolates_taint(monkeypatch, tmp_path):
+async def test_full_evidence_records_screen(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILERUN_RUNS_DIR", str(tmp_path))
     phone = fake_device()
     config = SimpleNamespace(recording=SimpleNamespace(enabled=True))
     async with recording_session(phone, True, config, full_evidence=True) as session:
-        recorder, redactor, _ = session
+        recorder, _ = session
         assert isinstance(recorder, ScreenRecording)
-        redactor.mark_sensitive()
         await phone.tap(10, 20)
     row = json.loads((recorder.run_dir / "steps.jsonl").read_text())
     assert (recorder.run_dir / row["screens"]["after"]["png"]).is_file()
-    async with recording_session(phone, False, config) as (_, next_redactor, _):
-        assert isinstance(next_redactor, Redactor) and not next_redactor.sensitive_ui
 
 
 @pytest.mark.anyio
@@ -174,7 +166,7 @@ async def test_workflow_interruption_preserves_rows_and_respects_recorder_owners
     monkeypatch.setenv("MOBILERUN_RUNS_DIR", str(tmp_path))
     phone = fake_device()
     config = MobileConfig()
-    config.analytics.enabled = config.tracing.enabled = False
+    config.tracing.enabled = False
     started = asyncio.Event()
 
     class BlockingWorkflow(Workflow):
@@ -225,51 +217,6 @@ async def test_workflow_interruption_preserves_rows_and_respects_recorder_owners
     assert json.loads(manifest.read_text())["status"] == expected
     rows = (manifest.parent / "steps.jsonl").read_text().splitlines()
     assert [json.loads(row)["i"] for row in rows] == ([1, 2] if end == "borrowed" else [1])
-
-
-@pytest.mark.anyio
-async def test_typed_output_is_serialized_only_after_masking_borrowed_values(tmp_path):
-    from mobilerun_agents.agent.events import Finished
-    from mobilerun_agents.agent.memory.memory import RunMemory
-    from mobilerun_agents.agent.workflows.core.state import Outcome, TerminalStatus
-
-    class Answer(BaseModel):
-        values: dict[str, str]
-
-    secret = "fixture-password"
-
-    class SyntheticWorkflow(Workflow):
-        @step
-        async def start(self, ctx: Context, ev: StartEvent) -> StopEvent:
-            outcome = Outcome(
-                status=TerminalStatus(
-                    success=True, reason="complete", message=f"Password {secret}"
-                ),
-                output={"values": {secret: secret}},
-            )
-            ctx.write_event_to_stream(Finished(steps=1))
-            return StopEvent(result=outcome)
-
-    phone = fake_device()
-    config = MobileConfig()
-    config.analytics.enabled = config.tracing.enabled = False
-    async with ActionRecording(phone, runs_dir=tmp_path) as recorder:
-        recorder.redactor.remember_sensitive(secret)
-        result = await execute_workflow(
-            SyntheticWorkflow,
-            config,
-            phone,
-            "Read credential",
-            (),
-            Answer,
-            1,
-            None,
-            lambda: RunMemory.for_executor(config, "android"),
-            recorder=recorder,
-        )
-    assert result.success and result.answer == "Password ***"
-    assert result.output == Answer(values={"***": "***"})
-    assert secret not in result.model_dump_json()
 
 
 @pytest.mark.parametrize("initial_env", [None, "true", "false"])

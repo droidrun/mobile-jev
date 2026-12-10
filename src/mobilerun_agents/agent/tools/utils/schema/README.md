@@ -7,7 +7,6 @@
 **Contents:**
 
 - `arguments.py` — Builds argument models.
-- `privacy.py` — Strips sensitive schema constraints.
 
 
 **Examples:** See the [parent package](../README.md) for usage.

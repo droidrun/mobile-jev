@@ -4,7 +4,6 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from mobilerun.core.runs import recording_scope
-from mobilerun.utils.redaction import secret_scope
 from mobilerun_core import Action
 from pydantic import BaseModel, ValidationError
 from workflows import Context, Workflow, step
@@ -14,7 +13,6 @@ from mobilerun_agents.agent.action_selector.base import ActionSelector
 from mobilerun_agents.agent.action_selector.llm.calls import InvalidResponse
 from mobilerun_agents.agent.action_selector.llm.memory import LlamaIndexPromptMemory
 from mobilerun_agents.agent.events import Acted, Finished, Observed, Repaired, Selected
-from mobilerun_agents.agent.memory.utils.storage.privacy import scrub_chat_history
 from mobilerun_agents.agent.models.selection import SelectedCall, Selection
 from mobilerun_agents.agent.progress.guard import check
 from mobilerun_agents.agent.tools.atomic.scope import action_scope
@@ -23,7 +21,6 @@ from mobilerun_agents.agent.tools.models.results import ActionResult, Completion
 from mobilerun_agents.agent.tools.registry import ToolRegistry
 from mobilerun_agents.config.user_config import AgentConfig
 
-from .core.privacy import mask_value
 from .core.state import ActionRecord, AgentState, Outcome, TerminalStatus
 from .resources import MemoryResource, SessionResource, screen_location
 
@@ -87,7 +84,7 @@ class AgentWorkflow(Workflow):
             case Begin(goal=goal, max_steps=max_steps):
                 await ctx.store.set_state(
                     AgentState(
-                        goal=session.redactor.redact(goal),
+                        goal=goal,
                         max_steps=self.config.max_steps if max_steps is None else max_steps,
                     )
                 )
@@ -131,30 +128,13 @@ class AgentWorkflow(Workflow):
         )
         if limit is not None:
             memory.token_limit = min(memory.token_limit, limit)
+        reason: str | None
         try:
-            await scrub_chat_history(memory, registry.redactor)
-            codes = registry.take_next_codes()
-            prompt = LlamaIndexPromptMemory(memory, codes)
-            try:
-                with recording_scope(enabled=False), secret_scope(redactor=registry.redactor):
-                    selection = await self.selector.select(ctx, session.device, prompt, registry)
-            finally:
-                codes.clear()
+            prompt = LlamaIndexPromptMemory(memory)
+            with recording_scope(enabled=False):
+                selection = await self.selector.select(ctx, session.device, prompt, registry)
             if selection.abstained:
                 abstention = selection.jev_abstention
-                if abstention is not None:
-                    redact = session.redactor.redact
-                    abstention = abstention.model_copy(
-                        update={
-                            "choice": redact(abstention.choice),
-                            "choices": redact(abstention.choices),
-                            "thought": (
-                                redact(abstention.thought)
-                                if abstention.thought is not None
-                                else None
-                            ),
-                        }
-                    )
                 if abstention is None:
                     message = "Unfinished: the selector took no action."
                 elif abstention.choice == "abstain":
@@ -184,18 +164,18 @@ class AgentWorkflow(Workflow):
                         )
                     )
                 )
-            reason = self._invalid_selection(selection, registry)
+            else:
+                reason = self._invalid_selection(selection, registry)
         except InvalidResponse as error:
             selection = Selection()
-            reason = session.redactor.redact(str(error))
-        safe_calls, safe_thought = registry.redact_selection(selection.calls, selection.thought)
+            reason = str(error)
+        safe_calls, safe_thought = selection.calls, selection.thought
         thoughts = (*ev.thoughts, safe_thought) if safe_thought else ev.thoughts
         state = await ctx.store.get_state()
         number = state.step_count + 1
         if reason is None:
             if (turn := selection.chat_turn) is not None:
-                with secret_scope(redactor=registry.redactor):
-                    await prompt.commit(turn, enforce_budget=limit is not None)
+                await prompt.commit(turn, enforce_budget=limit is not None)
             ctx.write_event_to_stream(
                 Selected(
                     step=number,
@@ -259,10 +239,8 @@ class AgentWorkflow(Workflow):
                     feedback = ActionResult(False, tool_error_summary(error, schema))
                 except Exception as error:
                     feedback = ActionResult(False, tool_error_summary(error))
-                # Tool execution can have learned a secret echoed by the model.
-                (safe_call,), safe_thought = registry.redact_selection([call], ev.thought)
-                resolved = registry.resolve(safe_call)
-                summary = str(mask_value(feedback.summary, session.redactor))
+                resolved = registry.resolve(call)
+                summary = feedback.summary
                 record = ActionRecord(
                     step=number,
                     action=Action(
@@ -273,7 +251,7 @@ class AgentWorkflow(Workflow):
                     call_id=resolved.tool_id,
                     ok=feedback.success,
                     summary=summary,
-                    thought=safe_thought,
+                    thought=ev.thought,
                     before=before,
                 )
                 async with ctx.store.edit_state() as state:
@@ -297,10 +275,8 @@ class AgentWorkflow(Workflow):
         return Done(outcome=outcome) if outcome is not None else Observe()
 
     @step
-    async def finish(
-        self, ctx: Context[AgentState], ev: Done, session: SessionResource
-    ) -> StopEvent:
-        outcome = ev.outcome.redacted(session.redactor)
+    async def finish(self, ctx: Context[AgentState], ev: Done) -> StopEvent:
+        outcome = ev.outcome
         async with ctx.store.edit_state() as state:
             state.outcome = outcome.status
         ctx.write_event_to_stream(Finished(steps=state.step_count))

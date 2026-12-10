@@ -688,17 +688,14 @@ async def test_only_configured_notes_block_adds_a_tool(role, enabled):
             assert await note("  Compare the same edition  ") == "Note saved."
             assert await note("Compare the same edition") == "Note already saved."
             assert await note("   ") == "No note saved: text is empty."
-            registry.redactor.remember_sensitive("fixture-password")
-            assert await note("private password: fixture-password") == "Note saved."
             saved = await ctx.store.get_state()
-            expected = ["Compare the same edition", "***"]
+            expected = ["Compare the same edition"]
             if role == "planner":
                 expected.insert(0, "Planner finding")
             assert saved.notes == expected
             (message,) = await memory.aget(state=saved)
             assert "<notes>" in message.content
             assert message.content.count("Compare the same edition") == 1
-            assert "fixture-password" not in message.content
         else:
             (message,) = await memory.aget(state=state)
             assert "<notes>" not in message.content

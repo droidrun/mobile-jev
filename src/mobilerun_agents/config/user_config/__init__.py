@@ -11,7 +11,6 @@ from .mobile import MobileConfig as MobileConfig
 from .mobile import Profile as Profile
 from .section import Section as Section
 from .services import RecordingConfig as RecordingConfig
-from .services import TelemetryConfig as TelemetryConfig
 from .services import TracingConfig as TracingConfig
 from .setup import SetupConfig as SetupConfig
 from .tools import ToolsConfig as ToolsConfig

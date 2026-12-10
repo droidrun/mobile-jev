@@ -29,7 +29,7 @@ class StepSnapshot(BaseModel):
         return cls(
             at=screen.at,
             ui=screen.ui,
-            device_context=[] if screen.ui.opaque else list(device_context),
+            device_context=list(device_context),
             fingerprint=screen.fingerprint,
             screen_projection=True,
         )
@@ -38,20 +38,16 @@ class StepSnapshot(BaseModel):
         """Compare screen content, not its screenshot-dependent presentation."""
         if self.screen_projection and other.screen_projection:
             before_ui, after_ui = self.ui, other.ui
-            changed = before_ui.opaque != after_ui.opaque or (
-                not before_ui.opaque
-                and (
-                    before_ui.focused_text,
-                    before_ui.focused_index,
-                    before_ui.phone_state,
-                    before_ui.elements,
-                )
-                != (
-                    after_ui.focused_text,
-                    after_ui.focused_index,
-                    after_ui.phone_state,
-                    after_ui.elements,
-                )
+            changed = (
+                before_ui.focused_text,
+                before_ui.focused_index,
+                before_ui.phone_state,
+                before_ui.elements,
+            ) != (
+                after_ui.focused_text,
+                after_ui.focused_index,
+                after_ui.phone_state,
+                after_ui.elements,
             )
         else:
             # Direct text-only snapshots do not have screen projection data.

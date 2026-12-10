@@ -22,7 +22,7 @@ def configured_model(monkeypatch):
 
 
 def test_cloud_agent_runs_without_additional_consent(monkeypatch, isolate_device_discovery):
-    monkeypatch.setattr(selection.LoginStore, "resolve_api_key", lambda self: "test-key")
+    monkeypatch.setenv("MOBILERUN_API_KEY", "test-key")
     prompt = AsyncMock()
     monkeypatch.setattr(approval, "confirm_prompt_async", prompt)
     phone = fake_device()
@@ -38,7 +38,6 @@ def test_cloud_agent_runs_without_additional_consent(monkeypatch, isolate_device
 
 
 def test_explicit_cloud_target_requires_login_before_attachment(monkeypatch):
-    monkeypatch.setattr(selection.LoginStore, "resolve_api_key", lambda self: None)
     operator = AsyncMock()
     monkeypatch.setattr(AgentOperator, "do", operator)
     result = CliRunner().invoke(agent, ["run", "goal", "phone-id", "--cloud"])
@@ -49,7 +48,6 @@ def test_explicit_cloud_target_requires_login_before_attachment(monkeypatch):
 
 def test_local_agent_does_not_require_consent(monkeypatch, isolate_device_discovery):
     monkeypatch.setattr(approval, "is_interactive", lambda: False)
-    monkeypatch.setattr(selection.LoginStore, "resolve_api_key", lambda self: None)
     prompt = AsyncMock()
     monkeypatch.setattr(approval, "confirm_prompt_async", prompt)
     events = []
@@ -96,7 +94,7 @@ def test_potentially_paid_cloud_resume_requires_consent(
     monkeypatch.setattr(approval, "is_interactive", lambda: interactive)
     prompt = AsyncMock(return_value=answer)
     monkeypatch.setattr(approval, "confirm_prompt_async", prompt)
-    monkeypatch.setattr(selection.LoginStore, "resolve_api_key", lambda self: "test-key")
+    monkeypatch.setenv("MOBILERUN_API_KEY", "test-key")
     resume = AsyncMock()
     sdk = SimpleNamespace(devices=SimpleNamespace(resume=resume))
     sdk.with_options = lambda **options: sdk
@@ -123,7 +121,7 @@ def test_potentially_paid_cloud_resume_requires_consent(
         await cloud_handle.resume()
         return SimpleNamespace(success=True)
 
-    monkeypatch.setattr(selection, "AsyncMobilerun", FakeClient)
+    monkeypatch.setattr(selection, "core_session", FakeClient)
     monkeypatch.setattr(AgentOperator, "do", AsyncMock(side_effect=do))
     result = CliRunner().invoke(agent, ["run", "goal", "phone-id", "--cloud", *flags])
 

@@ -1,21 +1,6 @@
 import pytest
-from mobilerun.config.env import get_secrets, secret_value
 
 from mobilerun_agents.config import settings as agent_env
-
-
-def test_secret_getter_reads_runtime_state(monkeypatch):
-    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
-    assert secret_value(agent_env.get_agent_secrets().LANGFUSE_SECRET_KEY) is None
-    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "test-placeholder")
-    assert secret_value(agent_env.get_agent_secrets().LANGFUSE_SECRET_KEY) == "test-placeholder"
-
-
-def test_secret_names_include_dynamic_cloud_and_trace_keys(monkeypatch):
-    monkeypatch.setenv("MOBILERUN_API_KEY", "placeholder")
-    assert secret_value(get_secrets().MOBILERUN_API_KEY) == "placeholder"
-    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "placeholder")
-    assert secret_value(agent_env.get_agent_secrets().LANGFUSE_SECRET_KEY) == "placeholder"
 
 
 def test_settings_mask_secret_and_read_environment_at_call_time(monkeypatch):

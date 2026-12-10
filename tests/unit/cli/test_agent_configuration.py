@@ -69,7 +69,7 @@ def test_openrouter_browser_key_is_saved_without_printing(monkeypatch):
 
     monkeypatch.setattr(f"{module}.pick", pick_method)
     assert key not in ok("providers", "add", "openrouter")
-    assert store.load("openrouter").api_key == key
+    assert store.load("openrouter").api_key.get_secret_value() == key
 
 
 def test_invalid_profile_replacement_preserves_file():

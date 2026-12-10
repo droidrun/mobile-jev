@@ -38,6 +38,8 @@ Assisted replay checks the entire file for credential and argument safety before
 dispatching any action, even when a subset is requested. Macros recorded with an
 older Mobilerun must be re-recorded; there is no conversion. Handoff refuses after
 possibly sensitive input or when the live screen cannot be checked safely.
+If replay reaches a step whose extension was not supplied, replay fails at that
+step with the missing-extension error without invoking the agent.
 If the player refuses handoff during a step, replay returns a failed result
 without invoking the agent. Whole-file preflight errors still raise.
 
@@ -58,15 +60,15 @@ otherwise. Pass an already-entered `recorder=` on the same phone to reuse it at
 its original capture level; the operator does not finalize or detach it. A new
 run records native attempts and, on failure, the source and original failed step
 index. Each attempted extension invocation gets one audit row with its canonical
-tool name and masked arguments instead of separate rows for its native actions.
+tool name and replayable arguments instead of separate rows for its native actions.
+Credential rows record the vault reference, not the value typed.
 Preflight and before-screen guard failures produce no attempt row; a denied
-invocation produces one failed row without running the extension. Replay shares
-credential masks with the recorder and still skips recording later actions once
-replay is tainted. A sensitive mismatch returns a failed result without running
-an agent. It counts a dispatched attempt (`action` or `after`), but not a
-before-guard refusal.
+invocation produces one failed row without running the extension. A mismatch
+after a credential dispatch refuses agent repair, and output extraction is also
+disabled. A dispatched attempt (`action` or `after`) counts toward the step limit;
+a before-guard refusal does not.
 Built-in direct and planning agents, including a caller-supplied `agent=`, borrow
-the active replay recorder and redactor only for the handoff. The replay grant
+the active replay recorder only for the handoff. The replay grant
 does not arm for an injected operator, whose selector policy is not known. An
 injected agent is trusted host code, not sandboxed against direct services.
 

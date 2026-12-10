@@ -17,7 +17,6 @@ class ActionMetadata(IndexedToolMetadata):
     source: Source | str = Source.AGENT
     canonical_name: str = ""
     input_schema: dict[str, Any] = field(default_factory=dict, repr=False)
-    sensitive_parameters: frozenset[str] = frozenset()
 
     def get_parameters_dict(self) -> dict[str, Any]:
         return deepcopy(self.input_schema)

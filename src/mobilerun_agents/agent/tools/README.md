@@ -16,14 +16,14 @@ to the phone or close the phone.
 | [`models/`](models/README.md) | Tool metadata and results. |
 | [`projections/`](projections/README.md) | Native allow-list, argument validation and LlamaIndex adapters. |
 | `registry.py` | Construct a run catalog with `ToolRegistry.from_tools()` and dispatch calls. |
-| [`utils/`](utils/README.md) | Schema, aliases and sensitive argument helpers. |
+| [`utils/`](utils/README.md) | Schema and alias helpers. |
 | `atomic/` | Finite selector choices for native and run-local tools. The registry compiles framework atomics. |
 | `helpers/` | Coordinate validation, screen labels, and safe error rendering. |
 
 - `registry.tools(exclude={"example.tool"})` accepts a model alias or canonical name;
   a canonical parent excludes every atomic alias. `registry.resolve(selection)` gives
   the workflow trace its canonical identity. Dispatch still accepts the offered alias.
-  Trace and event copies mask sensitive values in call IDs without changing dispatch IDs.
+  Selection events retain arguments, IDs and thoughts.
 - Native verbs are explicitly listed and checked with `device.supports()`. Indexed taps
   require the active screen projection and core revalidation. `list_apps` lists user
   apps by default; pass `include_system: true` to include system apps. No app
@@ -36,11 +36,10 @@ to the phone or close the phone.
   The registry compiles tools from the same extension instances it checks.
   A bound vault must use the agent's exact device handle. Unbound vaults still
   provide metadata, but typing fails because no device is bound.
-- A borrowed recorder must use the same phone and run redactor. Extension calls group
-  their core actions. Canonical calls keep their validated input keys (including wire
-  aliases) and mask sensitive arguments. Replayable atomic aliases record the canonical
-  name and masked bindings with their input keys; aliases with opaque or sensitive
-  bindings remain audit-only.
+- A borrowed recorder must use the same phone. Replayable extension calls group
+  their core actions and keep validated input keys (including wire aliases).
+  Vault input records its credential reference. Opaque extension aliases have
+  no replayable wrapper.
   Native operations go straight through core hooks.
 - For tests, pass `native_names={"tap"}` or `native_names=()` to narrow the native
   allow-list without swapping in a fake registry. Completion remains available.

@@ -11,7 +11,7 @@ from llama_index.llms.google_genai import GoogleGenAI
 from llama_index.llms.ollama import Ollama
 from llama_index.llms.openai import OpenAI
 from llama_index.llms.openai.responses import OpenAIResponses
-from pydantic import PositiveFloat, TypeAdapter
+from pydantic import PositiveFloat, SecretStr, TypeAdapter
 
 from mobilerun_agents.agent.auth import key_variables, resolve
 from mobilerun_agents.errors import UnknownModel
@@ -71,13 +71,13 @@ def adapter_capabilities(llm: LLM) -> Capabilities:
 
 
 async def build_llm(
-    provider: str, model: str, api_key: str | None = None, **options: object
+    provider: str, model: str, api_key: str | SecretStr | None = None, **options: object
 ) -> LLM:
     entry = MODELS[provider]
     kwargs: dict[str, Any] = {**entry.kwargs, **options, "model": model}
     if key_variables(provider):
         credential = await resolve(provider, api_key)
-        kwargs["api_key"] = credential.api_key
+        kwargs["api_key"] = credential.api_key.get_secret_value()
 
     if provider == "gemini":
         # Supplying both limits prevents the adapter from fetching model metadata.

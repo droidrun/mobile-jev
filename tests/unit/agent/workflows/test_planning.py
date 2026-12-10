@@ -7,7 +7,6 @@ from llama_index.core.memory import Memory
 from mobilerun.core.runs import ActionRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import Element, FocusEvidence, Observation, PhoneState, ScreenGeometry
 from pydantic import BaseModel
 from workflows import Context
@@ -131,12 +130,12 @@ async def make_workflow(phone):
         planner, executor, *, device=None, recorder=None, context_supplier=None, **options
     ):
         device = device or phone
-        redactor = recorder.redactor if recorder is not None else Redactor()
-        screen = StepScreen(ScreenProvider(device, redactor=redactor))
+
+        screen = StepScreen(ScreenProvider(device))
         registry = ToolRegistry.from_tools(
-            device, [tick], ToolsConfig(), screen=screen, recorder=recorder, redactor=redactor
+            device, [tick], ToolsConfig(), screen=screen, recorder=recorder
         )
-        session = RunSession(device, screen, registry, recorder, redactor, context_supplier)
+        session = RunSession(device, screen, registry, recorder, context_supplier)
         memory = RunMemory.for_planner(
             MobileConfig(memory=options.get("memory_config") or MemoryConfig()),
             PlanningState(executor=executor_kind(executor)),
@@ -407,7 +406,7 @@ async def test_console_keeps_memory_for_second_child_when_first_makes_no_action(
     planner = FakePlanner(Plan(("first child",)), Plan(("second child",)), Finish(True, "done"))
     flow = await make_workflow(planner, EmptyFirstSelector())
     handler = flow.run(goal="root")
-    console = ConsoleLog(lambda text: text)
+    console = ConsoleLog()
     caplog.set_level("DEBUG", logger="mobilerun_agents.agent.logs.console")
     async for event in handler.stream_events():
         console.event(event)
@@ -653,7 +652,6 @@ async def test_planning_console_reports_subgoal_turn_and_final_budgets(phone, ca
 
     caplog.set_level("INFO", logger="mobilerun_agents.agent.logs.console")
     config = MobileConfig()
-    config.analytics.enabled = False
     config.tracing.enabled = False
     operator = PlanningOperator(
         FakePlanner(Plan(("Search eBay",)), Plan(("Try again",)), Finish(False, "Price hidden")),
@@ -811,28 +809,6 @@ async def test_failure_summary_clips_plain_text_to_length_limit(make_workflow, p
     summary = await LastSubgoalBlock().render(planner.states[1])
     assert f"- {thought_prefix}fixt\n" in summary
     assert f" — {screen_prefix}fixt ×1\n" in summary
-
-
-@pytest.mark.anyio
-async def test_failed_subgoal_does_not_reuse_screen_text_after_value_becomes_sensitive(
-    make_workflow, phone
-):
-    marker = "fixture-late-secret"
-    use_observations(phone, [("shop", marker)])
-
-    class Selector(ActionSelector):
-        async def select(self, ctx, device, memory, registry):
-            state = await ctx.store.get_state()
-            assert marker in state.current.ui.formatted_text
-            registry.redactor.remember_sensitive(marker)
-            return Selection(calls=[complete("blocked", False)])
-
-    planner = FakePlanner(Plan(("Advance",)), Finish(False, "done"))
-    workflow = await make_workflow(planner, Selector())
-    await workflow.run(goal="Advance")
-
-    summary = planner.states[1].results[-1].summary
-    assert summary.screens == [("unknown/unknown", "***", 1)]
 
 
 @pytest.mark.anyio

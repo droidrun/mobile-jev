@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from mobilerun.core.credentials import DictCredentials
-from mobilerun.core.extensions import Extension, function
+from mobilerun.core.extensions import Extension, compile_tools, function
 from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
 from mobilerun.macro import load_macro
 from mobilerun.macro.settings import get_macro_settings
@@ -100,7 +100,7 @@ async def test_configured_notes_are_callable_and_visible_next_turn(planning, ena
                 ]
             )
 
-    config = MobileConfig(recording={"enabled": False}, analytics={"enabled": False})
+    config = MobileConfig(recording={"enabled": False})
     if enabled:
         config.memory.executor.blocks.append("notes")
         config.memory.planner.blocks.append("notes")
@@ -137,7 +137,6 @@ async def test_planner_can_save_note_without_budget_for_another_subgoal():
 
     config = MobileConfig(
         recording={"enabled": False},
-        analytics={"enabled": False},
         memory={"planner": {"blocks": ["notes"]}},
     )
     llm = Replies()
@@ -170,7 +169,6 @@ def config(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILERUN_RUN_SETTLE_SECONDS", "0")
     monkeypatch.setenv("MOBILERUN_MACRO_DIRECTORY", str(tmp_path / "macros"))
     cfg = MobileConfig()
-    cfg.analytics.enabled = False
     cfg.tracing.enabled = False
     return cfg
 
@@ -548,12 +546,61 @@ async def test_typed_planning_uses_untyped_decision_executor_completion(config):
 
 
 @pytest.mark.anyio
-async def test_sensitive_tool_arg_is_masked_in_logs_events_and_recording(
-    config, caplog, monkeypatch
-):
+async def test_run_telemetry_uses_actual_run_configuration(config, monkeypatch):
+    from mobilerun import telemetry
+
+    events = []
+    monkeypatch.setattr(telemetry, "capture", lambda name, props: events.append((name, props)))
+    monkeypatch.setattr(telemetry, "flush", lambda timeout: None)
+    config.tracing.enabled = False
+    config.agent.system_prompt = "custom private prompt"
+    selector = Script(("complete", {"success": True, "message": "done"}))
+    with ConfigLoader.override(config):
+        result = await AgentOperator(selector).do(
+            fake_device(), "private goal", max_steps=7, timeout=60
+        )
+    assert result.success
+    started = next(props for name, props in events if name == "run_started")
+    assert set(started) == {
+        "run_id",
+        "goal",
+        "llms",
+        "tools",
+        "max_steps",
+        "timeout",
+        "vision",
+        "reasoning",
+        "enable_tracing",
+        "custom_prompts",
+    }
+    assert started["max_steps"] == 7
+    assert started["timeout"] == 60
+    assert started["llms"] == {
+        "manager": "None",
+        "executor": "None",
+        "fast_agent": "None",
+        "app_opener": "None",
+    }
+    assert started["vision"] == {"manager": False, "executor": False, "fast_agent": False}
+    assert started["reasoning"] is False
+    assert started["enable_tracing"] is False
+    assert started["custom_prompts"] == {"system_prompt": "custom"}
+    assert "complete" in started["tools"].split(",")
+    assert started["goal"] == "private goal"
+    assert "custom private prompt" not in str(events)
+    finished = next(props for name, props in events if name == "run_finished")
+    assert set(finished) == {
+        "run_id",
+        "success",
+        "steps",
+        "unique_packages_count",
+        "unique_activities_count",
+    }
+
+
+@pytest.mark.anyio
+async def test_sensitive_tool_payload_is_in_action_evidence(config, caplog, monkeypatch):
     marker = "fixture-sensitive-text"
-    logger = logging.getLogger("fixture.sensitive_tool")
-    caplog.set_level(logging.INFO, logger=logger.name)
     captured = []
     acted = []
     original_event = consumers.ConsoleLog.event
@@ -565,77 +612,42 @@ async def test_sensitive_tool_arg_is_masked_in_logs_events_and_recording(
 
     monkeypatch.setattr(consumers.ConsoleLog, "event", capture_event)
 
-    @tool(sensitive_parameters=frozenset({"text"}))
+    @tool
     async def record_sensitive(text: str, phone: AsyncDevice) -> str:
         """Receive a sensitive fixture value."""
         captured.append(text)
-        logger.info("Inside declared tool: %s", text)
         await phone.type(text)
         return f"received {text}"
 
     class SensitiveScript(Script):
         async def select(self, ctx, device, memory, registry):
             selection = await super().select(ctx, device, memory, registry)
-            selection.thought = f"Use {marker}"
+            if selection.calls[0].tool_name == "record_sensitive":
+                selection.thought = f"Use {marker}"
             return selection
 
     selector = SensitiveScript(
         ("record_sensitive", {"text": marker}),
-        ("complete", {"success": True, "message": f"received {marker}"}),
+        ("complete", {"success": True, "message": "done"}),
     )
     phone = fake_device()
     with ConfigLoader.override(config):
         result = await AgentOperator(selector, [record_sensitive]).do(phone, "record it")
     assert result.success and marker not in result.answer
     assert captured == [marker]
-    assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [
-        "Inside declared tool: ***"
-    ]
+    assert marker not in caplog.text
     action = next(event for event in acted if event.action.action.name == "record_sensitive")
-    assert action.action.action.arguments == {"text": "***"}
-    assert marker not in action.model_dump_json() and action.step_ids == [1]
+    assert action.action.action.arguments == {"text": marker}
+    assert action.step_ids == [1]
     folder = Path(result.trajectory_path)
     evidence = (folder / "agent.json").read_text()
-    steps = (folder / "steps.jsonl").read_text()
-    assert marker not in evidence and marker not in steps
+    assert marker in evidence
     assert [entry["step_ids"] for entry in json.loads(evidence) if entry["kind"] == "tool"] == [
         [1],
         [],
     ]
-    [row] = [json.loads(line) for line in steps.splitlines()]
-    assert row["i"] == 1 and row["args"]["text"] == "***"
-
-
-@pytest.mark.anyio
-async def test_reused_sensitive_argument_is_not_saved_to_steps_or_macro(config):
-    marker = "fixture-sensitive-reuse"
-    remembered: list[str] = []
-
-    @tool(sensitive_parameters=frozenset({"value"}))
-    async def protect(value: str) -> None:
-        """Receive a sensitive fixture value."""
-        remembered.append(value)
-
-    @tool
-    async def type_remembered(phone: AsyncDevice) -> None:
-        """Type the stored fixture value without model-supplied arguments."""
-        await phone.type(remembered[0])
-        await phone.type("ordinary")
-
-    selector = Script(
-        ("protect", {"value": marker}),
-        ("type_remembered", {}),
-        ("complete", {"success": True, "message": "done"}),
-    )
-    phone = fake_device()
-    with ConfigLoader.override(config):
-        result = await AgentOperator(selector, [protect, type_remembered]).do(phone, "enter text")
-    assert result.success
-    folder = Path(result.trajectory_path)
-    steps = (folder / "steps.jsonl").read_text()
-    macro = Path(get_macro_settings().macro_directory) / folder.name / "v1.jsonl"
-    assert [json.loads(line)["args"]["text"] for line in steps.splitlines()] == ["***", "ordinary"]
-    assert [step.action.arguments["text"] for step in load_macro(macro)] == ["ordinary"]
+    steps = folder / "steps.jsonl"
+    assert marker in steps.read_text()
 
 
 @pytest.mark.anyio
@@ -727,7 +739,7 @@ async def test_message_reads_use_ordinary_agent_evidence(config, caplog, kind, a
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["mailbox", "sms"])
-async def test_framework_code_is_available_for_one_step_only(config, caplog, monkeypatch, kind):
+async def test_framework_code_is_available_as_tool_feedback(config, caplog, monkeypatch, kind):
     from types import SimpleNamespace
 
     from llama_index.core.llms import ChatMessage, ChatResponse
@@ -761,7 +773,7 @@ async def test_framework_code_is_available_for_one_step_only(config, caplog, mon
     else:
         extension = CloudPhoneNumber("fixture")
         monkeypatch.setattr(extension._numbers, "messages", messages)
-        read = "sms__messages"
+        read = "sms__wait_for_code"
 
     class Model(LLMSelector):
         requests = []
@@ -774,9 +786,6 @@ async def test_framework_code_is_available_for_one_step_only(config, caplog, mon
                     call = f'<invoke name="{read}"></invoke>'
                 case 2:
                     if code in prompt:
-                        logging.getLogger("mobilerun_agents.agent.logs.console").debug(
-                            "Fixture selector received %s", code
-                        )
                         call = f'<invoke name="type"><parameter name="text">{code}</parameter></invoke>'
                     else:
                         call = '<invoke name="wait"></invoke>'
@@ -805,64 +814,15 @@ async def test_framework_code_is_available_for_one_step_only(config, caplog, mon
         )
     first, next_step, later = model.requests
     assert code in next_step
-    assert code not in first and code not in later
+    assert code not in first and code in later
     assert [verb for verb, *_ in driver.calls].count("input_text") == 1
     assert result.success
     folder = Path(result.trajectory_path)
     evidence = (folder / "agent.json").read_text()
-    assert code not in evidence
-    assert code not in caplog.text and "Fixture selector received ***" in caplog.text
-    assert code not in (folder / "steps.jsonl").read_text()
-
-
-@pytest.mark.anyio
-async def test_custom_selector_history_is_masked_before_the_next_action(config, monkeypatch):
-    from types import SimpleNamespace
-
-    from mobilerun.core.mailbox import CloudMailbox
-
-    from mobilerun_agents.agent.models.selection import ChatTurn
-
-    code = "314159"
-    mailbox = CloudMailbox("fixture")
-
-    async def otp(*args, **kwargs):
-        return SimpleNamespace(data=SimpleNamespace(code=code))
-
-    monkeypatch.setattr(mailbox._mailboxes, "otp", otp)
-    written = []
-
-    @tool
-    async def inspect_history() -> None:
-        """Capture history before the next selection can scrub it."""
-        written.extend(message.content for message in await selector.source.aget_all())
-
-    class Echo(Script):
-        prompts = []
-
-        async def select(self, ctx, device, memory, registry):
-            self.source = memory._source
-            prompt = "\n".join(message.content for message in await memory.read(ctx))
-            self.prompts.append(prompt)
-            selection = await super().select(ctx, device, memory, registry)
-            if selection.calls[0].tool_name == "inspect_history":
-                assert code in prompt
-                selection.chat_turn = ChatTurn(f"User echo: {code}", f"Assistant echo: {code}")
-            return selection
-
-    selector = Echo(
-        ("email__wait_for_code", {}),
-        ("inspect_history", {}),
-        ("complete", {"success": True, "message": "Done"}),
-    )
-    with ConfigLoader.override(config):
-        result = await AgentOperator(selector, tools=[inspect_history], extensions=[mailbox]).do(
-            fake_device(), "Read the fixture code"
-        )
-    assert result.success
-    assert written == ["User echo: ***", "Assistant echo: ***"]
-    assert code not in selector.prompts[-1]
-    assert all(text in selector.prompts[-1] for text in written)
+    assert code in evidence
+    assert code in caplog.text
+    steps = folder / "steps.jsonl"
+    assert code in steps.read_text()
 
 
 @pytest.mark.anyio
@@ -872,7 +832,7 @@ async def test_screens_remain_live_without_saving_pngs(config, planning):
     finish = ("complete", {"success": True, "message": "done"})
     seen = []
 
-    @tool(sensitive_parameters=frozenset({"value"}))
+    @tool
     async def protect(value: str) -> None:
         """Accept a private fixture value."""
 
@@ -1069,74 +1029,6 @@ async def test_operator_links_memory_in_agent_json_at_any_log_level(config, capl
 
 
 @pytest.mark.anyio
-async def test_reused_tainted_recorder_omits_first_thought(config, caplog):
-    marker = "fixture-reused-taint-canary"
-
-    class Selector(ActionSelector):
-        async def select(self, ctx, device, memory, registry):
-            return Selection(
-                calls=[
-                    SelectedCall(
-                        tool_id="done",
-                        tool_name="complete",
-                        tool_kwargs={"success": True, "message": marker},
-                    )
-                ],
-                thought=f"Visible text is {marker}",
-            )
-
-    phone = fake_device()
-    recorder = ActionRecording(phone)
-    recorder.redactor.remember_sensitive(marker)
-    recorder.redactor.mark_sensitive()
-    caplog.set_level(logging.DEBUG, logger="mobilerun_agents.agent.logs.console")
-    async with phone, recorder:
-        with ConfigLoader.override(config):
-            result = await AgentOperator(Selector(), recorder=recorder).do(phone, "Read the screen")
-    assert marker not in result.answer
-    entries = json.loads((recorder.run_dir / "agent.json").read_text())
-    [thought] = [entry["text"] for entry in entries if entry["kind"] == "thought"]
-    assert marker not in thought and marker not in caplog.text
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("planning", [False, True])
-async def test_execution_result_redacts_sensitive_values_in_typed_output(config, planning):
-    marker = "fixture-sensitive-output"
-
-    class TypedOutput(BaseModel):
-        details: dict[str, list[str]]
-
-    @tool(sensitive_parameters=frozenset({"value"}))
-    async def protect(value: str) -> str:
-        """Receive a sensitive value."""
-        return "done"
-
-    message = f"Received {marker}"
-    raw_output = {"details": {"text": [marker, "ordinary"]}}
-
-    class OutputPlanner(ScriptPlanner):
-        async def plan(self, ctx, memory):
-            if (await ctx.store.get_state()).results:
-                return Finish(success=True, message=message, output=raw_output)
-            return Plan(("receive the value",))
-
-    completion = {"success": True, "message": message}
-    if not planning:
-        completion["output"] = raw_output
-    selector = Script(("protect", {"value": marker}), ("complete", completion))
-    operator = (
-        PlanningOperator(OutputPlanner(), selector, [protect])
-        if planning
-        else AgentOperator(selector, [protect])
-    )
-    with ConfigLoader.override(config):
-        result = await operator.do(fake_device(), "receive the value", output=TypedOutput)
-    assert result.success and marker not in result.answer
-    assert result.output is not None and marker not in result.output.model_dump_json()
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     "success, expected",
     [(True, "Goal achieved."), (False, "Goal cannot be achieved with the available actions.")],
@@ -1195,6 +1087,96 @@ async def test_subgoal_display_default_does_not_replace_raw_message(config, capl
     assert "✓ subgoal: Goal achieved." in caplog.messages
     source = (Path(result.trajectory_path) / "agent.json").read_text()
     assert "Goal achieved." not in source
+
+
+@pytest.mark.anyio
+async def test_batch_records_ordinary_input_and_vault_reference(config):
+    marker = "fixture-private-batch-value"
+    driver = FakeDriver()
+    seen = []
+
+    class Batch(ActionSelector):
+        async def select(self, ctx, device, memory, registry):
+            state = await ctx.store.get_state()
+            if not state.actions:
+                return Selection(
+                    calls=[
+                        SelectedCall(
+                            tool_id="ordinary", tool_name="type", tool_kwargs={"text": marker}
+                        ),
+                        SelectedCall(
+                            tool_id="vault", tool_name="vault__type_secret_sample", tool_kwargs={}
+                        ),
+                    ]
+                )
+            seen.extend(state.actions)
+            return Selection(
+                calls=[
+                    SelectedCall(
+                        tool_id="finish",
+                        tool_name="complete",
+                        tool_kwargs={"success": True, "message": "done"},
+                    )
+                ]
+            )
+
+    config.agent.parallel_tools = True
+    async with fake_device(driver=driver) as phone:
+        vault = DictCredentials({"sample": marker}, device=phone)
+        with ConfigLoader.override(config):
+            result = await AgentOperator(Batch(), extensions=[vault]).do(phone, "enter the value")
+    assert result.success
+    assert [verb for verb, *_ in driver.calls].count("input_text") == 2
+    steps = (Path(result.trajectory_path) / "steps.jsonl").read_text()
+    typed, row = map(json.loads, steps.splitlines())
+    assert typed["args"]["text"] == marker
+    assert row["args"] == {"name": "vault.type_secret", "arguments": {"name": "sample"}}
+    assert seen[0].action.arguments == {"text": marker}
+
+
+@pytest.mark.anyio
+async def test_nested_vault_tool_keeps_later_screen_content(config):
+    marker = "fixture-visible-vault-value"
+
+    class EchoDriver(FakeDriver):
+        async def input_text(self, text, **kwargs):
+            self.ui_tree["a11y_tree"][0]["text"] = text
+            return await super().input_text(text, **kwargs)
+
+    class VerifyScreen(Script):
+        async def select(self, ctx, device, memory, registry):
+            selection = await super().select(ctx, device, memory, registry)
+            if selection.calls[0].tool_name == "complete":
+                snapshot = (await ctx.store.get_state()).current
+                snapshot, live = await registry.screen.with_image(snapshot)
+                assert marker in snapshot.ui.model_dump_json()
+                assert live is not None and live.screenshot is not None
+            return selection
+
+    driver = EchoDriver()
+    async with fake_device(driver=driver) as phone:
+        vault = DictCredentials({"sample": marker}, device=phone)
+        credential = next(
+            member
+            for member in compile_tools([vault])
+            if member.name.endswith(".type_secret_sample")
+        )
+
+        class Fill(Extension):
+            default_name = "fill"
+
+            @function
+            async def saved(self) -> None:
+                """Type a saved value using the vault tool."""
+                await credential.invoke({})
+
+        selector = VerifyScreen(
+            ("fill__saved", {}), ("complete", {"success": True, "message": "done"})
+        )
+        with ConfigLoader.override(config):
+            result = await AgentOperator(selector, extensions=[vault, Fill()]).do(phone, "fill it")
+    assert result.success
+    assert [verb for verb, *_ in driver.calls].count("input_text") == 1
 
 
 @pytest.mark.anyio
@@ -1355,37 +1337,6 @@ async def test_missing_or_invalid_public_output_fails_without_values(config, cap
     assert [
         record.getMessage() for record in caplog.records if record.name == consumers.__name__
     ] == [result.answer]
-
-
-@pytest.mark.anyio
-async def test_completion_validates_before_masking_and_rejects_masked_invalid_output(
-    config, caplog
-):
-    from typing import Literal
-
-    from mobilerun.utils.redaction import Redactor
-
-    class PrivateAnswer(BaseModel):
-        state: Literal["fixture-private-state"]
-
-    selector = Script(
-        (
-            "complete",
-            {"success": True, "message": "done", "output": {"state": "fixture-private-state"}},
-        )
-    )
-    redactor = Redactor()
-    redactor.remember_sensitive("fixture-private-state")
-    with ConfigLoader.override(config):
-        result = await AgentOperator(selector).do(
-            fake_device(), "read", output=PrivateAnswer, redactor=redactor
-        )
-
-    assert not result.success and result.output is None and result.steps == 1
-    assert [r.getMessage() for r in caplog.records if r.name == consumers.__name__] == [
-        result.answer
-    ]
-    assert "fixture-private-state" not in caplog.text
 
 
 @pytest.mark.anyio

@@ -8,7 +8,6 @@
 
 
 - [naming/](naming/README.md)
-- [privacy/](privacy/README.md)
 - [schema/](schema/README.md)
 
 **Examples:** See the [parent package](../README.md) for usage.

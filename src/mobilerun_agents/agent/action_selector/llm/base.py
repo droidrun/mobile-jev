@@ -129,22 +129,18 @@ class LLMSelector(ActionSelector):
             # Keep indices and labels but omit bounds from the other coordinate space.
             lines = ["Current UI elements (bounds omitted):"]
             for row in ui.elements:
-                label = (
-                    ""
-                    if ui.opaque
-                    else " ".join(
-                        part
-                        for part in (
-                            row.class_name,
-                            row.resource_id,
-                            f"isChecked={row.checked}" if row.checked is not None else "",
-                            row.label,
-                        )
-                        if part
+                label = " ".join(
+                    part
+                    for part in (
+                        row.class_name,
+                        row.resource_id,
+                        f"isChecked={row.checked}" if row.checked is not None else "",
+                        row.label,
                     )
+                    if part
                 )
                 prefix = f"{row.index}." if row.index in tap_indices else "-"
-                lines.append(f"{prefix} {label or '***'}")
+                lines.append(f"{prefix} {label}")
             screen = "\n".join(lines)
         if image.data:
             width, height = geometry.model_size or geometry.input_size or (0, 0)
@@ -190,7 +186,6 @@ class LLMSelector(ActionSelector):
         kwargs: dict[str, Any] = {
             "stream": config.streaming,
             "timeout": decision.timeout,
-            "log_response": not registry.has_sensitive,
         }
         if self.supports_native_tool_calls:
             kwargs.update(
@@ -265,27 +260,18 @@ class LLMSelector(ActionSelector):
         if not config.parallel_tools and len(calls) != 1:
             raise InvalidResponse(error)
         thought = parsed.thought or None
-        safe_calls, safe_thought = registry.redact_selection(calls, thought)
-        sensitive = (
-            registry.sensitive_seen
-            or ui.opaque
-            or any(registry.is_sensitive_choice(call.tool_name) for call in calls)
-        )
         # Replay calls as text: no provider-specific tool IDs, thinking blocks, or
         # unmatched native calls. Persist a fresh user message, not the live image.
-        if sensitive:
-            assistant = [call.tool_name for call in safe_calls]
-        else:
-            assistant = [safe_thought] if safe_thought else []
-            assistant.extend(
-                f"{call.tool_name}({json.dumps(call.tool_kwargs, ensure_ascii=False)})"
-                for call in safe_calls
-            )
+        assistant = [thought] if thought else []
+        assistant.extend(
+            f"{call.tool_name}({json.dumps(call.tool_kwargs, ensure_ascii=False)})"
+            for call in calls
+        )
         return Selection(
             calls=calls,
             thought=thought,
             chat_turn=ChatTurn(
-                user="***" if sensitive else registry.redactor.redact(text),
+                user=text,
                 assistant="\n".join(assistant),
             ),
         )

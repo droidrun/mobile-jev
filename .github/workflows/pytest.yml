@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 env:
-  FRAMEWORK_REF: d4ae6a35dcf7c5466acc980c45f9ec0090817053
+  FRAMEWORK_REF: 0091f4844cc55c783eb7947ce9e2b4e5768619bc
 jobs:
   package:
     # Fork pull requests cannot access the private core repository credential.

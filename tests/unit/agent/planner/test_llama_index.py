@@ -10,7 +10,6 @@ from llama_index.core.utils import get_tokenizer
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.models.context import ContextItem
 from mobilerun.models.screen import ModelGeometry, ScreenView
-from mobilerun.utils.redaction import Redactor
 from pydantic import PrivateAttr
 from workflows import Context, Workflow, step
 from workflows.context.serializers import JsonSerializer
@@ -195,12 +194,8 @@ async def test_last_planner_turn_repairs_blank_failure_message(memory):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "vision, protection", [(False, None), (True, None), (True, "secure"), (True, "tainted")]
-)
-async def test_planning_turn_uses_only_unprotected_live_images(
-    monkeypatch, vision, protection, memory
-):
+@pytest.mark.parametrize("vision", [False, True])
+async def test_planning_turn_uses_live_images(monkeypatch, vision, memory):
     monkeypatch.setattr(
         "mobilerun_agents.agent.planner.llama_index.adapter_capabilities",
         lambda llm: Capabilities(vision=vision),
@@ -209,17 +204,11 @@ async def test_planning_turn_uses_only_unprotected_live_images(
     llm._calls = [("complete", {"success": True, "message": "Battery at 100%"})]
     planner = LlamaIndexPlanner(llm)
     driver = FakeDriver()
-    redactor = Redactor()
-    if protection == "secure":
-        driver.ui_tree["a11y_tree"][0]["isPassword"] = True
-    elif protection == "tainted":
-        redactor.mark_sensitive()
+
     async with fake_device(driver=driver) as device:
-        screen = StepScreen(ScreenProvider(device, redactor=redactor))
-        registry = ToolRegistry.from_tools(
-            device, [], ToolsConfig(), screen=screen, redactor=redactor
-        )
-        session = RunSession(device, screen, registry, None, redactor)
+        screen = StepScreen(ScreenProvider(device))
+        registry = ToolRegistry.from_tools(device, [], ToolsConfig(), screen=screen)
+        session = RunSession(device, screen, registry, None)
         flow = PlanningWorkflow(
             planner, NoSubgoalSelector(), resource_manager=await run_resources(session, memory)
         )
@@ -237,7 +226,7 @@ async def test_planning_turn_uses_only_unprotected_live_images(
             not isinstance(block, ImageBlock) for msg in messages[:-1] for block in msg.blocks
         )
         images = [block for block in messages[-1].blocks if isinstance(block, ImageBlock)]
-        if vision and protection is None:
+        if vision:
             (image,) = images
             assert image.path is None and live.screenshot is not None
             with image.resolve_image() as stream:

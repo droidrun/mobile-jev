@@ -149,7 +149,7 @@ def element_targets(
             )
             if field_label:
                 name = field_label
-            if not e.password and not state.opaque:
+            if not e.password:
                 value = e.value or ("" if e.legacy_ios else e.label)
                 if value not in {name, e.description, e.hint, e.class_name, e.resource_id}:
                     contents = value

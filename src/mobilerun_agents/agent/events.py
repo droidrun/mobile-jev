@@ -1,10 +1,9 @@
 """Live workflow events, including safe tool selections and device-step links."""
 
-from pydantic import Field, field_validator
+from pydantic import Field
 from workflows.events import Event
 
 from .models.selection import SelectedCall
-from .workflows.core.privacy import mask_value
 from .workflows.core.state import ActionRecord, SubgoalResult
 
 
@@ -44,11 +43,6 @@ class Subgoal(Event):
 class Detail(Event):
     section: str
     text: str
-
-    @field_validator("text")
-    @classmethod
-    def _redact_text(cls, text: str) -> str:
-        return str(mask_value(text))
 
 
 class Finished(Event):

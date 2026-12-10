@@ -21,7 +21,6 @@ class Tool:
     function: Callable[..., Awaitable[Any]]
     arguments: type[BaseModel]
     injected: dict[str, str]
-    sensitive_parameters: frozenset[str]
 
     async def invoke(self, ctx: RunContext, device: AsyncDevice, arguments: BaseModel) -> object:
         resources = {"context": ctx, "device": device}
@@ -30,9 +29,7 @@ class Tool:
         )
 
     @classmethod
-    def from_callable(
-        cls, function: Callable[..., Awaitable[Any]], sensitive_parameters: frozenset[str]
-    ) -> Tool:
+    def from_callable(cls, function: Callable[..., Awaitable[Any]]) -> Tool:
         if not inspect.iscoroutinefunction(function) or not inspect.getdoc(function):
             raise TypeError("Tools must be async functions with a docstring")
         hints = get_type_hints(function, include_extras=True)
@@ -47,11 +44,5 @@ class Tool:
             elif annotation is AsyncDevice:
                 injected[p.name] = "device"
             else:
-                if p.name in sensitive_parameters and p.default is not p.empty:
-                    raise TypeError("Sensitive tool parameters cannot declare a default")
                 fields[p.name] = (annotation, ... if p.default is p.empty else p.default)
-        if not sensitive_parameters <= fields.keys():
-            raise TypeError("Only public tool parameters can be marked sensitive")
-        return cls(
-            function, argument_model(function.__name__, fields), injected, sensitive_parameters
-        )
+        return cls(function, argument_model(function.__name__, fields), injected)

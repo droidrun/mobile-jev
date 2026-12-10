@@ -28,7 +28,7 @@ async with AsyncMobilerun() as run:
     # Requires a default planning setup.
     result = await PlanningOperator().do(device, "Find and report the app version")
 
-    # Replay a schema-2 macro, handing off on an eligible screen mismatch.
+    # Replay a schema-3 macro, handing off on an eligible screen mismatch.
     result = await MacroAgentOperator("macros/my-task/v1.jsonl").do(device, "Finish the task")
 ```
 
@@ -69,13 +69,13 @@ By default the agent uses framework action hooks without wrapping the core devic
 
 | Recording | What the framework saves |
 |---|---|
-| `ActionRecording` (default) | Actions, masked arguments, outcome and timing. No extra observations for recording. |
-| `ScreenRecording` or `full_evidence=True` | Action evidence plus before/after fingerprints, redacted screen data, and **unredacted** screenshots when available. |
+| `ActionRecording` (default) | Actions, replayable arguments, outcome and timing. Vault input uses references; other typed input may be recorded. No extra observations for recording. |
+| `ScreenRecording` or `full_evidence=True` | Action evidence plus before/after fingerprints, screen data and screenshots (both may contain typed values) when available. |
 | Recording veto or opt-out | No recording for the run, including with a borrowed recorder. |
 
 The framework writes `run.json`, `steps.jsonl`, and, for full recording, `screens/` under `<MOBILERUN_RUNS_DIR>/<run_id>/`. The agent adds `agent.json` with reasoning linked to step IDs. Published macros use `<MOBILERUN_MACRO_DIRECTORY>/<name>/vN.jsonl`. Actions-only macros replay without screen guards; repair needs a recorded after fingerprint. Treat run records, screenshots and macros as private device data.
 
-Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. The agent uses standard logging; Mobilerun's `secret_scope` masks sensitive values in log records during sensitive calls. Persisted agent evidence is sanitized; run data and macros remain private device data.
+Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. Treat run data, screenshots and macros as private device data. Product telemetry includes the raw task goal; set `DO_NOT_TRACK=1` to opt out. This does not control opt-in OpenTelemetry tracing.
 
 See [demo instructions](tests/demo/README.md), [contributing](CONTRIBUTING.md), and [MIT license](LICENSE).
 Plugin entry-point modules declare `PLUGIN_API_VERSION = 1` for Mobilerun's loader.

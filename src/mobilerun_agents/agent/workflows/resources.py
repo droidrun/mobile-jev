@@ -7,11 +7,9 @@ from typing import TYPE_CHECKING, Annotated
 from llama_index.core.memory import Memory
 from mobilerun.core.runs import ActionRecording
 from mobilerun.models.context import ContextItem
-from mobilerun.utils.redaction import Redactor
 from mobilerun_core import AsyncDevice
 from workflows.resource import Resource, ResourceManager
 
-from .core.privacy import mask_value
 from .core.snapshot import StepScreen, StepSnapshot
 
 if TYPE_CHECKING:
@@ -35,7 +33,6 @@ class RunSession:
     screen: StepScreen
     registry: "ToolRegistry"
     recorder: ActionRecording | None
-    redactor: Redactor
     context_supplier: ContextSupplier | None = None
 
     @property
@@ -44,18 +41,7 @@ class RunSession:
 
     async def observe(self, *, screenshot: bool | None = None) -> StepSnapshot:
         items = await self.context_supplier() if self.context_supplier is not None else ()
-        context = [
-            ContextItem(
-                self.redactor.redact(item.source),
-                self.redactor.redact(item.kind),
-                {
-                    self.redactor.redact(key): mask_value(value, self.redactor)
-                    for key, value in item.data.items()
-                },
-            )
-            for item in items
-        ]
-        return await self.screen.observe(screenshot=screenshot, device_context=context)
+        return await self.screen.observe(screenshot=screenshot, device_context=items)
 
 
 def _device() -> AsyncDevice:
