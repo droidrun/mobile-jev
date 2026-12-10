@@ -30,7 +30,7 @@ def test_metadata():
     assert sources == {
         "mobilerun": {
             "git": "https://github.com/Cyro292/mobilerun.git",
-            "rev": "dda5cd300047450579c27ad82737a1ea79859c6a",
+            "rev": "fd510fa9477a55b6fbf7b96a30686237a21538ce",
         },
     }
     groups = data["entry-points"]
