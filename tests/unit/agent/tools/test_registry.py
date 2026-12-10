@@ -44,6 +44,16 @@ from tests.unit.agent.action_selector.fixtures import Turn
 from tests.unit.device_fixtures import FakeDriver, ScriptedStateProvider, execute_tool, fake_device
 
 
+def test_tool_invocation_error_uses_code_without_message():
+    from mobilerun.errors.tools import ToolInvocationError
+
+    error = ToolInvocationError("sensitive message")
+    error.code = "payment_required"
+    assert tool_error_summary(error) == "payment_required"
+    del error.code
+    assert tool_error_summary(error) == "ToolInvocationError"
+
+
 def call(name, **arguments):
     return ToolSelection(tool_id="x", tool_name=name, tool_kwargs=arguments)
 

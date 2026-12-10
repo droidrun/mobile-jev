@@ -85,7 +85,6 @@ PUBLIC = {
 
 TEMPORARY = {
     # No public framework resource exposes task trajectories yet.
-    "cli/agent/task.py": {"mobilerun.clients.cloud.resources.tasks.Tasks"},
 }
 
 

@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 env:
-  FRAMEWORK_REF: fd510fa9477a55b6fbf7b96a30686237a21538ce
+  FRAMEWORK_REF: 1d6429f8a30133ada236716a6808c54c1f1f3b6a
 jobs:
   package:
     runs-on: ubuntu-latest

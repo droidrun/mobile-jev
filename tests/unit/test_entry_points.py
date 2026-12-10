@@ -72,5 +72,6 @@ def test_agent_group_has_no_macro_alias():
     from mobilerun_agents.cli.agent.group import agent
 
     with click.Context(agent) as ctx:
-        assert agent.list_commands(ctx) == ["configure", "profiles", "providers", "run", "task"]
+        assert agent.list_commands(ctx) == ["configure", "profiles", "providers", "run"]
+        assert agent.get_command(ctx, "task") is None
         assert agent.get_command(ctx, "replay") is None

@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Literal, Union, cast, get_args, get_origin
 
+from mobilerun.errors.tools import ToolInvocationError
 from mobilerun_core import StaleElement, UnsupportedOperation
 from pydantic import (
     AliasChoices,
@@ -151,6 +152,8 @@ def _location(issue: ErrorDetails, schema: type[BaseModel] | None) -> str:
 
 def tool_error_summary(error: Exception, schema: type[BaseModel] | None = None) -> str:
     match error:
+        case ToolInvocationError():
+            return getattr(error, "code", None) or type(error).__name__
         case StaleElement():
             return "StaleElement: observe the screen and select again"
         case UnsupportedOperation():

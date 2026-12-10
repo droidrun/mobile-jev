@@ -12,7 +12,6 @@ _COMMANDS = {
     "profiles": "Manage named model profiles.",
     "providers": "Manage provider credentials.",
     "run": "Run a command on your mobile device.",
-    "task": "Inspect and stop cloud agent tasks.",
 }
 
 
@@ -32,10 +31,6 @@ class AgentGroup(MenuGroup):
             from .run import run
 
             return run
-        if cmd_name == "task":
-            from .task import task
-
-            return task
         if cmd_name == "configure":
             from .configure import configure
 

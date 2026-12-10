@@ -98,17 +98,21 @@ async def run(
         with ConfigLoader.override(config), recording_scope(enabled=not no_record):
             try:
                 if operator_name:
-                    operator = load_operator(operator_name)(extensions=())
+                    factory = load_operator(operator_name)
+                    try:
+                        operator = factory(extensions=())
+                    except TypeError as exc:
+                        raise click.ClickException(
+                            f"Operator '{operator_name}' could not be constructed: {exc}"
+                        ) from None
                 else:
                     spec = await build_setup(setup, vision)
-                    record = False if no_record else None
                     mask_screens = mask or config.agent.mask_screens
                     mask_recordings = mask_recording or config.recording.mask_recordings
                     operator = (
                         PlanningOperator(
                             planner=spec.planner,
                             executor=spec.executor,
-                            record=record,
                             full_evidence=full_evidence,
                             mask_screens=mask_screens,
                             mask_recordings=mask_recordings,
@@ -116,7 +120,6 @@ async def run(
                         if spec.planner is not None
                         else AgentOperator(
                             selector=spec.selector,
-                            record=record,
                             full_evidence=full_evidence,
                             mask_screens=mask_screens,
                             mask_recordings=mask_recordings,

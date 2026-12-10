@@ -40,7 +40,7 @@ sources = ["src"]
 include = ["/src", "/pyproject.toml", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/AGENTS.md", "/LICENSE", "/scripts", "/tests", "/uv.lock"]
 
 [tool.uv.sources]
-mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", rev = "fd510fa9477a55b6fbf7b96a30686237a21538ce" }
+mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", rev = "1d6429f8a30133ada236716a6808c54c1f1f3b6a" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

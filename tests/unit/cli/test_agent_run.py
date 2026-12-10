@@ -81,6 +81,18 @@ def test_installed_operator_can_be_selected(monkeypatch, connection):
     plugin.do.assert_awaited_once_with(connection.device, "goal", max_steps=None)
 
 
+def test_plugin_constructor_type_error_is_reported_without_traceback(monkeypatch, connection):
+    module = import_module("mobilerun_agents.cli.agent.run")
+    monkeypatch.setattr(
+        module, "load_operator", Mock(return_value=Mock(side_effect=TypeError("bad constructor")))
+    )
+    result = CliRunner().invoke(run, ["goal", "serial", "--operator", "custom"])
+    assert result.exit_code == 1
+    assert "custom" in result.output
+    assert "bad constructor" in result.output
+    assert "Traceback" not in result.output
+
+
 @pytest.mark.parametrize("setting", ["agent", "recording"])
 def test_plugin_rejects_config_mask_options(monkeypatch, connection, setting):
     from mobilerun_agents.config.user_config import MobileConfig
@@ -149,9 +161,9 @@ def test_plugin_options_conflict_before_loading_config_or_connecting(monkeypatch
 
 
 @pytest.mark.parametrize("planner", [None, object()])
-@pytest.mark.parametrize(("flags", "record"), [([], None), (["--no-record"], False)])
+@pytest.mark.parametrize("flags", [[], ["--no-record"]])
 def test_recording_override_is_forwarded_to_the_selected_operator(
-    monkeypatch, connection, planner, flags, record
+    monkeypatch, connection, planner, flags
 ):
     module = import_module("mobilerun_agents.cli.agent.run")
     spec = Mock(planner=planner)
@@ -167,7 +179,6 @@ def test_recording_override_is_forwarded_to_the_selected_operator(
     if planner is None:
         agent.assert_called_once_with(
             selector=spec.selector,
-            record=record,
             full_evidence=False,
             mask_screens=False,
             mask_recordings=False,
@@ -177,7 +188,6 @@ def test_recording_override_is_forwarded_to_the_selected_operator(
         planning.assert_called_once_with(
             planner=planner,
             executor=spec.executor,
-            record=record,
             full_evidence=False,
             mask_screens=False,
             mask_recordings=False,

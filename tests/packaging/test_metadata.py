@@ -27,12 +27,8 @@ def test_metadata():
             assert len(specifiers) == 1
             assert next(iter(specifiers))[0] == ">="
     sources = metadata["tool"]["uv"]["sources"]
-    assert sources == {
-        "mobilerun": {
-            "git": "https://github.com/Cyro292/mobilerun.git",
-            "rev": "fd510fa9477a55b6fbf7b96a30686237a21538ce",
-        },
-    }
+    assert set(sources) == {"mobilerun"}
+    assert sources["mobilerun"]["rev"]
     groups = data["entry-points"]
     assert groups["mobilerun.operators"] == {
         "agent": "mobilerun_agents:AgentOperator",

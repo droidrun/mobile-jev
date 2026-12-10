@@ -72,7 +72,7 @@ assert "Read the battery" in render_prompt("assets/prompts/llm/selection_request
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (["agent", "--help"], ("configure", "profiles", "providers", "run", "task")),
+        (["agent", "--help"], ("configure", "profiles", "providers", "run")),
         (["agent", "providers", "add", "--help"], ("--api-key-stdin",)),
         (["agent", "profiles", "add", "--help"], ("--model", "--reasoning", "--min-confidence")),
         (["agent", "configure", "--help"], ("--selector", "--planner", "--executor", "--delegate")),

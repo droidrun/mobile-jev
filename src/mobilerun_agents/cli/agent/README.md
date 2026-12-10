@@ -1,10 +1,10 @@
 # Agent CLI
 
-**Purpose:** Set up and run mobile agents, and inspect cloud task trajectories.
+**Purpose:** Set up and run mobile agents.
 
 **What belongs here / what doesn't:** Click commands and terminal prompts belong here. Credential storage, model construction and workflow execution do not.
 
-**Contents:** `__init__.py` exports the command group. `group.py` registers commands; `providers.py`, `profiles.py` and `configure.py` manage configuration; `configuration.py` provides shared prompt and persistence helpers; `run.py` launches runs; `task.py` inspects cloud task trajectories.
+**Contents:** `__init__.py` exports the command group. `group.py` registers commands; `providers.py`, `profiles.py` and `configure.py` manage configuration; `configuration.py` provides shared prompt and persistence helpers; `run.py` launches runs.
 
 **Examples:**
 
@@ -34,7 +34,7 @@ mobilerun agent configure default --unset
 mobilerun agent run "Open Settings" DEVICE --setup deep --vision off
 mobilerun agent run "Open Settings" DEVICE --operator custom
 mobilerun task status TASK_ID --json
-mobilerun agent task trajectory TASK_ID --json
+mobilerun task trajectory TASK_ID --json
 mobilerun agent configure remove deep
 mobilerun agent profiles remove jev-on
 ```
@@ -47,7 +47,7 @@ In a terminal, `agent` opens a menu. The `providers` and `profiles` submenus off
 
 Profiles referenced by any setup cannot be removed until those setups are updated or removed.
 
-`agent task trajectory TASK_ID` retrieves an existing cloud task's trajectory without authorizing commerce. Add `--out DIR` to download its screenshots. Use `mobilerun task` for status and stop.
+`mobilerun task trajectory TASK_ID` retrieves an existing cloud task's trajectory without authorizing commerce. Add `--out DIR` to download its screenshots. Use `mobilerun task` for status and stop.
 
 `run` selects and connects to the device before asking for a missing goal or validating the agent setup. Use `--device DEVICE` to specify a target when you omit the goal. `--config` selects the framework's device settings file; `--agent-config` selects a separate agent settings file. Attaching to an existing cloud phone requires a cloud login but does not prompt for separate device-charge consent. When core requires approval for an operation, the CLI prompts in a terminal and denies the operation non-interactively unless you pass `--yes`. This flag does not add tools to the agent. The base command `mobilerun task stop TASK_ID` also requires confirmation or `--yes`.
 
