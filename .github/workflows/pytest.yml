@@ -3,32 +3,15 @@ on: [push, pull_request]
 permissions:
   contents: read
 env:
-  FRAMEWORK_REF: 0091f4844cc55c783eb7947ce9e2b4e5768619bc
+  FRAMEWORK_REF: dda5cd300047450579c27ad82737a1ea79859c6a
 jobs:
   package:
-    # Fork pull requests cannot access the private core repository credential.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python: ['3.11', '3.12', '3.13']
     steps:
-      - name: Require private core checkout credential
-        env:
-          CORE_READ_TOKEN: ${{ secrets.MOBILERUN_CORE_READ_TOKEN }}
-        run: |
-          if [[ -z "$CORE_READ_TOKEN" ]]; then
-            echo '::error::Configure MOBILERUN_CORE_READ_TOKEN with read access to droidrun/mobilerun-core.'
-            exit 1
-          fi
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: droidrun/mobilerun-core
-          ref: c6803d2cd81cbfcfb66effdaa88fe9493fe9a131
-          path: paired-core
-          token: ${{ secrets.MOBILERUN_CORE_READ_TOKEN }}
-          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Cyro292/mobilerun
@@ -42,33 +25,16 @@ jobs:
       - run: uv venv --python ${{ matrix.python }} .venv
       - run: uv build
       - run: uv build --wheel --out-dir .build/sdist-wheel dist/*.tar.gz
-      - run: uv build --wheel --out-dir .build/paired paired-core
       - run: uv build --wheel --out-dir .build/paired paired-framework
       - run: uv pip install --python .venv/bin/python .build/paired/*.whl dist/*.whl pytest packaging
       - run: .venv/bin/python -m pytest tests/packaging -q
   integration:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python: ['3.11', '3.12', '3.13']
     steps:
-      - name: Require private core checkout credential
-        env:
-          CORE_READ_TOKEN: ${{ secrets.MOBILERUN_CORE_READ_TOKEN }}
-        run: |
-          if [[ -z "$CORE_READ_TOKEN" ]]; then
-            echo '::error::Configure MOBILERUN_CORE_READ_TOKEN with read access to droidrun/mobilerun-core.'
-            exit 1
-          fi
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: droidrun/mobilerun-core
-          ref: c6803d2cd81cbfcfb66effdaa88fe9493fe9a131
-          path: paired-core
-          token: ${{ secrets.MOBILERUN_CORE_READ_TOKEN }}
-          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Cyro292/mobilerun
@@ -81,7 +47,6 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv venv --python ${{ matrix.python }} .venv
       - run: uv build --wheel
-      - run: uv build --wheel --out-dir .build/paired paired-core
       - run: uv build --wheel --out-dir .build/paired paired-framework
       - name: Install the add-on wheel with the paired framework and core releases
         run: |

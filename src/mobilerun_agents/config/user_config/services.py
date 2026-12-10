@@ -5,6 +5,7 @@ from .section import Section
 
 class RecordingConfig(Section):
     enabled: bool = True
+    mask_recordings: bool = False
 
 
 class TracingConfig(Section):

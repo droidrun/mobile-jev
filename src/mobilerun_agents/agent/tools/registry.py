@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, replace
 from inspect import isfunction
 from types import MappingProxyType
@@ -21,7 +20,6 @@ from mobilerun.core.extensions import (
 )
 from mobilerun.core.mailbox import Mailbox
 from mobilerun.core.phone_number import PhoneNumber
-from mobilerun.core.runs import ActionRecording
 from mobilerun_core import AsyncDevice, StaleElement
 from pydantic import BaseModel, ValidationError
 
@@ -50,7 +48,6 @@ class ToolRegistry:
     config: ToolsConfig
     decision_config: DecisionConfig
     screen: StepScreen | None = field(repr=False, compare=False)
-    recorder: ActionRecording | None = field(repr=False, compare=False)
     _members: tuple[ToolEntry, ...] = field(repr=False)
     _blocked_sends: frozenset[str] = field(repr=False)
     by_name: Mapping[str, BaseTool] = field(init=False, repr=False)
@@ -67,12 +64,9 @@ class ToolRegistry:
         *,
         extensions: Sequence[Extension] = (),
         screen: StepScreen | None = None,
-        recorder: ActionRecording | None = None,
         native_names: Collection[str] | None = None,
     ) -> ToolRegistry:
         """Compile and dispatch tools from the same checked extension instances."""
-        if recorder is not None and recorder.device is not device:
-            raise ValueError("Registry and recorder must share the device")
         extensions = tuple(extensions)
         owners = {extension.name: extension for extension in extensions}
         if len(owners) != len(extensions):
@@ -101,7 +95,6 @@ class ToolRegistry:
             tool_config,
             decision_config or DecisionConfig(),
             screen,
-            recorder,
             tuple(entries),
             frozenset(sends),
         )
@@ -226,19 +219,7 @@ class ToolRegistry:
         assert member is not None
 
         try:
-            async with AsyncExitStack() as stack:
-                receipt = None
-                name = member.canonical_name
-                arguments = member.bound_arguments if member.is_atomic else call.tool_kwargs
-                if self.recorder is not None and arguments is not None:
-                    member.validate_arguments(call.tool_kwargs)
-                    # Keep validated input keys, not serialization aliases or defaults.
-                    receipt = await stack.enter_async_context(
-                        self.recorder.extension_call(name, arguments)
-                    )
-                result = await member.invoke(call.tool_kwargs)
-                if receipt is not None:
-                    receipt.set_result(False if result is False else None)
+            result = await member.invoke(call.tool_kwargs)
             return self._summary(call.tool_name, result)
         except Exception as error:
             return ActionResult(False, tool_error_summary(error))

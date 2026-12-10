@@ -113,7 +113,6 @@ def test_normalized_indexed_tap_records_native_pixels(tmp_path):
                     (),
                     ToolsConfig(),
                     screen=screen,
-                    recorder=recorder,
                     native_names={"tap_element"},
                 )
                 turn = device_turn(device, snapshot, registry)

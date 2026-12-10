@@ -34,6 +34,7 @@ class PlanningConfig(Section):
 
 
 class AgentConfig(Section):
+    mask_screens: bool = False
     repeat_warn_after: PositiveInt = 3
     stuck_fail_after: PositiveInt = 5
     no_progress_note_after: PositiveInt = 3

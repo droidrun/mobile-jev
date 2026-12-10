@@ -71,6 +71,49 @@ class ScriptPlanner(Planner):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("planning", [False, True])
+async def test_python_operators_honor_config_mask_settings(monkeypatch, planning):
+    from mobilerun_agents.agent.operators import agent
+    from mobilerun_agents.agent.operators import planning as planning_module
+
+    config = MobileConfig()
+    config.agent.mask_screens = True
+    config.recording.mask_recordings = True
+    captured = []
+
+    async def execute(*args, **kwargs):
+        captured.append(kwargs)
+        return ExecutionResult(success=True, device="fake")
+
+    module = planning_module if planning else agent
+    monkeypatch.setattr(module, "execute_workflow", execute)
+    with ConfigLoader.override(config):
+        instance = (
+            PlanningOperator(ScriptPlanner(), Script()) if planning else AgentOperator(Script())
+        )
+        await instance.do(fake_device(), "goal")
+    assert captured[0]["mask_screens"] is True
+    assert captured[0]["mask_recordings"] is True
+
+
+@pytest.mark.parametrize("planning", [False, True])
+def test_with_masking_returns_independent_handoff_copy(planning):
+    vault = DictCredentials({"login": "example"})
+    instance = PlanningOperator() if planning else AgentOperator()
+    masked = instance.with_masking(
+        screen_extensions=[vault], mask_screens=True, mask_recordings=True
+    )
+    assert masked is not instance
+    assert masked._screen_extensions == (vault,)
+    assert masked._mask_screens and masked._mask_recordings
+    assert (
+        not instance._screen_extensions
+        and not instance._mask_screens
+        and not instance._mask_recordings
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("planning", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_configured_notes_are_callable_and_visible_next_turn(planning, enabled):
     from mobilerun_agents.agent.planner import LlamaIndexPlanner
@@ -1090,6 +1133,35 @@ async def test_subgoal_display_default_does_not_replace_raw_message(config, capl
 
 
 @pytest.mark.anyio
+async def test_owned_recording_records_each_extension_invocation_once(config):
+    class Service(Extension):
+        default_name = "service"
+
+        @function
+        async def ping(self, value: str) -> str:
+            """Return the provided value."""
+            return value
+
+    service = Service()
+    selector = Script(
+        ("service__ping", {"value": "one"}),
+        ("service__ping", {"value": "two"}),
+        ("complete", {"success": True, "message": "done"}),
+    )
+    with ConfigLoader.override(config):
+        result = await AgentOperator(selector, extensions=[service]).do(fake_device(), "ping")
+    rows = [
+        json.loads(row)
+        for row in (Path(result.trajectory_path) / "steps.jsonl").read_text().splitlines()
+    ]
+    assert [row["args"] for row in rows] == [
+        {"name": "service.ping", "arguments": {"value": "one"}},
+        {"name": "service.ping", "arguments": {"value": "two"}},
+    ]
+    assert service.recorder is None
+
+
+@pytest.mark.anyio
 async def test_batch_records_ordinary_input_and_vault_reference(config):
     marker = "fixture-private-batch-value"
     driver = FakeDriver()
@@ -1135,7 +1207,7 @@ async def test_batch_records_ordinary_input_and_vault_reference(config):
 
 
 @pytest.mark.anyio
-async def test_nested_vault_tool_keeps_later_screen_content(config):
+async def test_nested_vault_tool_masks_later_screen_content(config):
     marker = "fixture-visible-vault-value"
 
     class EchoDriver(FakeDriver):
@@ -1149,7 +1221,8 @@ async def test_nested_vault_tool_keeps_later_screen_content(config):
             if selection.calls[0].tool_name == "complete":
                 snapshot = (await ctx.store.get_state()).current
                 snapshot, live = await registry.screen.with_image(snapshot)
-                assert marker in snapshot.ui.model_dump_json()
+                assert marker not in snapshot.ui.model_dump_json()
+                assert "***" in snapshot.ui.formatted_text
                 assert live is not None and live.screenshot is not None
             return selection
 
@@ -1174,7 +1247,9 @@ async def test_nested_vault_tool_keeps_later_screen_content(config):
             ("fill__saved", {}), ("complete", {"success": True, "message": "done"})
         )
         with ConfigLoader.override(config):
-            result = await AgentOperator(selector, extensions=[vault, Fill()]).do(phone, "fill it")
+            result = await AgentOperator(
+                selector, extensions=[vault, Fill()], mask_screens=True
+            ).do(phone, "fill it")
     assert result.success
     assert [verb for verb, *_ in driver.calls].count("input_text") == 1
 

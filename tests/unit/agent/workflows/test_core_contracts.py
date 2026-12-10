@@ -112,14 +112,13 @@ async def test_credential_screen_remains_visible_and_later_taps_still_work(monke
     async def context():
         return [ContextItem("vault", "echo", {"nested": [{canary: canary}]})]
 
-    async with ScreenRecording(phone, runs_dir=tmp_path) as recorder:
+    async with ScreenRecording(phone, runs_dir=tmp_path, extensions=[vault]) as recorder:
         screen = StepScreen(ScreenProvider(phone))
         registry = ToolRegistry.from_tools(
             phone,
             (),
             ToolsConfig(),
             screen=screen,
-            recorder=recorder,
             extensions=(vault,),
             native_names={"tap", "tap_element"},
         )

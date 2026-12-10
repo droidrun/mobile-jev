@@ -132,9 +132,7 @@ async def make_workflow(phone):
         device = device or phone
 
         screen = StepScreen(ScreenProvider(device))
-        registry = ToolRegistry.from_tools(
-            device, [tick], ToolsConfig(), screen=screen, recorder=recorder
-        )
+        registry = ToolRegistry.from_tools(device, [tick], ToolsConfig(), screen=screen)
         session = RunSession(device, screen, registry, recorder, context_supplier)
         memory = RunMemory.for_planner(
             MobileConfig(memory=options.get("memory_config") or MemoryConfig()),

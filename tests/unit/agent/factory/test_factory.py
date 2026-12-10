@@ -585,3 +585,15 @@ async def test_sampling_policy_on_wire(monkeypatch, model, sampling):
     (body,) = payloads
     keys = {"temperature", "top_p"}
     assert body.keys() & keys == (keys if sampling else set())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "provider", ["openai", "openrouter", "openai_like", "deepseek", "minimax", "zai", "grok"]
+)
+async def test_provider_key_is_not_exposed_in_repr_or_json(provider):
+    marker = "fixture-provider-secret-canary"
+    llm = await build_llm(provider, "gpt-4o", marker)
+    assert marker not in repr(llm)
+    assert marker not in llm.model_dump_json()
+    assert llm._get_credential_kwargs()["api_key"] == marker

@@ -46,7 +46,6 @@ def test_normalized_model_endpoints_and_native_recorded_pixels(tmp_path):
                     (),
                     ToolsConfig(),
                     screen=screen,
-                    recorder=recorder,
                     native_names={"tap", "swipe"},
                 )
                 turn = device_turn(device, snapshot, registry)

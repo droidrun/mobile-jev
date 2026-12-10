@@ -19,10 +19,30 @@ PLUGIN_API_VERSION = 1
 @click.command()
 @click.option("--provider", help="LLM provider for recovery.")
 @click.option("--model", help="LLM model for recovery.")
+@click.option(
+    "--mask",
+    is_flag=True,
+    help="Replace password fields and vault values in agent UI tree text, descriptions and hints "
+    'with "***" '
+    "and black out their screenshot areas. Otherwise secrets may be sent to the LLM.",
+)
+@click.option(
+    "--mask-recording",
+    is_flag=True,
+    help="Replace password fields and vault values in recorded UI tree text, descriptions and hints "
+    'with "***" '
+    "and black out their screenshot areas. Otherwise secrets may be stored.",
+)
 @replay_options
-def replay(provider: str | None, model: str | None, **options: Unpack[ReplayOptions]) -> None:
+def replay(
+    provider: str | None,
+    model: str | None,
+    mask: bool,
+    mask_recording: bool,
+    **options: Unpack[ReplayOptions],
+) -> None:
     """Replay a macro by name, folder, or version. Repair needs a recorded after fingerprint."""
-    replay_handoff(provider, model, **options)
+    replay_handoff(provider, model, mask=mask, mask_recording=mask_recording, **options)
 
 
 def replay_handoff(
@@ -30,6 +50,8 @@ def replay_handoff(
     model: str | None,
     *,
     extensions: Sequence[Extension] = (),
+    mask: bool = False,
+    mask_recording: bool = False,
     **options: Unpack[ReplayOptions],
 ) -> None:
     """Replay with repair; forward explicit SMS consent (`yes`) to base replay."""
@@ -51,5 +73,7 @@ def replay_handoff(
         extensions=extensions,
         hitl_gate=approval,
         indexed_tap_approval=approval,
+        mask_screens=mask or config.agent.mask_screens,
+        mask_recordings=mask_recording or config.recording.mask_recordings,
         **options,
     )

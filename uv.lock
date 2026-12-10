@@ -1415,7 +1415,7 @@ wheels = [
 [[package]]
 name = "mobilerun"
 version = "0.9.0"
-source = { git = "https://github.com/Cyro292/mobilerun.git?rev=0091f4844cc55c783eb7947ce9e2b4e5768619bc#0091f4844cc55c783eb7947ce9e2b4e5768619bc" }
+source = { git = "https://github.com/Cyro292/mobilerun.git?rev=dda5cd300047450579c27ad82737a1ea79859c6a#dda5cd300047450579c27ad82737a1ea79859c6a" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
@@ -1509,8 +1509,8 @@ requires-dist = [
     { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
     { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
     { name = "llama-index-workflows", specifier = ">=2.16.0" },
-    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=0091f4844cc55c783eb7947ce9e2b4e5768619bc" },
-    { name = "mobilerun-core", git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" },
+    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=dda5cd300047450579c27ad82737a1ea79859c6a" },
+    { name = "mobilerun-core", specifier = ">=2.0.0,<3" },
     { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
     { name = "openai", specifier = ">=2.0.0" },
@@ -1534,10 +1534,14 @@ provides-extras = ["langfuse", "dev"]
 [[package]]
 name = "mobilerun-core"
 version = "2.0.0"
-source = { git = "https://github.com/droidrun/mobilerun-core.git?rev=c6803d2cd81cbfcfb66effdaa88fe9493fe9a131#c6803d2cd81cbfcfb66effdaa88fe9493fe9a131" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mobilerun-sdk" },
     { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/dc/00/ec899bf7578017d444226f04bef2b07b63e614a5ab878b0ddcd7eb68d1e1/mobilerun_core-2.0.0.tar.gz", hash = "sha256:749c64d2afd276956de8b62855d27255633cc07b2c65e5e5b7d4b73853c77131", size = 334405, upload-time = "2026-12-08T12:45:25.677Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ec/78/3e2589c7fca77d6842606fc4dd44fb168fbb2683abc54c622a84ecd2b0fd/mobilerun_core-2.0.0-py3-none-any.whl", hash = "sha256:41d94325233011fe51696b8acf93b15d0e890313f57e777a7590237afae8206e", size = 190977, upload-time = "2026-12-08T12:45:24.289Z" },
 ]
 
 [package.optional-dependencies]

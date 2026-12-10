@@ -25,9 +25,14 @@ from mobilerun_agents.errors import UnknownModel
 class _RunCommand(click.Command):
     def invoke(self, ctx: click.Context) -> object:
         if ctx.params.get("operator_name") is not None and (
-            ctx.params.get("setup") is not None or ctx.params.get("vision") is not None
+            ctx.params.get("setup") is not None
+            or ctx.params.get("vision") is not None
+            or any(ctx.params.get(flag) for flag in ("mask", "mask_recording", "full_evidence"))
         ):
-            raise click.UsageError("--operator cannot be combined with --setup or --vision.")
+            raise click.UsageError(
+                "--operator cannot be combined with --setup, --vision, --mask, "
+                "--mask-recording, or --full-evidence."
+            )
         return super().invoke(ctx)
 
 
@@ -41,6 +46,22 @@ class _RunCommand(click.Command):
 @click.option("--steps", type=click.IntRange(min=1))
 @click.option("--no-record", is_flag=True, help="Do not save a recording for this run.")
 @click.option(
+    "--full-evidence", is_flag=True, help="Also record before/after UI trees and screenshots."
+)
+@click.option(
+    "--mask",
+    is_flag=True,
+    help="Replace password fields and vault values in agent UI tree text, descriptions and hints "
+    'with "***" '
+    "and black out their screenshot areas. Otherwise secrets may be sent to the LLM.",
+)
+@click.option(
+    "--mask-recording",
+    is_flag=True,
+    help="With --full-evidence, replace password fields and vault values in recorded UI tree text, descriptions and hints "
+    'with "***" and black out their screenshot areas. Otherwise secrets may be stored.',
+)
+@click.option(
     "--vision",
     type=click.Choice(VISION_MODES),
     help="Override selector vision for this run.",
@@ -53,6 +74,9 @@ async def run(
     operator_name: str | None,
     steps: int | None,
     no_record: bool,
+    full_evidence: bool,
+    mask: bool,
+    mask_recording: bool,
     vision: Vision | None,
     device: AsyncDevice,
 ) -> None:
@@ -66,6 +90,11 @@ async def run(
             if not goal:
                 raise click.exceptions.Exit(0)
         config = load_config(agent_config)
+        if operator_name and (config.agent.mask_screens or config.recording.mask_recordings):
+            raise click.UsageError(
+                "--operator cannot be combined with --setup, --vision, --mask, "
+                "--mask-recording, or --full-evidence (including configured masking)."
+            )
         with ConfigLoader.override(config), recording_scope(enabled=not no_record):
             try:
                 if operator_name:
@@ -73,12 +102,25 @@ async def run(
                 else:
                     spec = await build_setup(setup, vision)
                     record = False if no_record else None
+                    mask_screens = mask or config.agent.mask_screens
+                    mask_recordings = mask_recording or config.recording.mask_recordings
                     operator = (
                         PlanningOperator(
-                            planner=spec.planner, executor=spec.executor, record=record
+                            planner=spec.planner,
+                            executor=spec.executor,
+                            record=record,
+                            full_evidence=full_evidence,
+                            mask_screens=mask_screens,
+                            mask_recordings=mask_recordings,
                         )
                         if spec.planner is not None
-                        else AgentOperator(selector=spec.selector, record=record)
+                        else AgentOperator(
+                            selector=spec.selector,
+                            record=record,
+                            full_evidence=full_evidence,
+                            mask_screens=mask_screens,
+                            mask_recordings=mask_recordings,
+                        )
                     )
             except (
                 CredentialMissing,

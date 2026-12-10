@@ -6,6 +6,7 @@ import pytest
 from mobilerun.core.credentials import DictCredentials
 from mobilerun.core.runs import ActionRecording, ScreenRecording, recording_scope
 from mobilerun.errors.operators import ExtensionBindError
+from mobilerun.errors.tools import ToolInvocationError
 from mobilerun.models.results import ExecutionResult
 from mobilerun_core import ActionHooksAlreadyInstalledError
 from workflows import Workflow, step
@@ -19,9 +20,200 @@ from mobilerun_agents.config.user_config import MobileConfig
 from tests.unit.device_fixtures import FakeDriver, fake_device
 
 
+@pytest.mark.anyio
+async def test_workflow_masks_credentials_and_password_fields(monkeypatch):
+    from mobilerun_agents.agent.memory.memory import RunMemory
+    from mobilerun_agents.agent.operators import consumers
+
+    driver = FakeDriver()
+    driver.ui_tree["a11y_tree"][0]["text"] = "secret-value"
+    driver.ui_tree["a11y_tree"].append(
+        {
+            "className": "EditText",
+            "isEditable": True,
+            "isPassword": True,
+            "text": "private-password",
+            "boundsInScreen": {"left": 40, "top": 20, "right": 70, "bottom": 40},
+        }
+    )
+    phone = fake_device(driver=driver)
+    vault = DictCredentials({"login": "secret-value"}, device=phone)
+    config = MobileConfig()
+
+    async def consume(config, workflow, folder, goal, output, max_steps, session, timeout, **_):
+        snapshot = await session.observe()
+        text = snapshot.ui.formatted_text
+        assert "secret-value" not in text
+        assert "private-password" not in text
+        assert text.count("***") >= 2
+        return ExecutionResult(success=True, device="fake")
+
+    monkeypatch.setattr(consumers, "_consume", consume)
+    await execute_workflow(
+        lambda **kwargs: None,
+        config,
+        phone,
+        "test",
+        (),
+        None,
+        1,
+        None,
+        lambda: RunMemory.for_executor(config, "android"),
+        record=False,
+        extensions=[vault],
+        mask_screens=True,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "mask_screens,mask_recordings", [(False, False), (True, False), (False, True), (True, True)]
+)
+async def test_full_evidence_has_independent_masking(
+    monkeypatch, tmp_path, mask_screens, mask_recordings
+):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from mobilerun_agents.agent.memory.memory import RunMemory
+    from mobilerun_agents.agent.operators import consumers
+
+    monkeypatch.setenv("MOBILERUN_RUNS_DIR", str(tmp_path))
+    monkeypatch.setenv("MOBILERUN_RUN_SETTLE_SECONDS", "0")
+    image = BytesIO()
+    Image.new("RGB", (100, 200), "white").save(image, format="PNG")
+    driver = FakeDriver(screenshot_bytes=image.getvalue())
+    driver.ui_tree["a11y_tree"][0]["text"] = "secret-value"
+    driver.ui_tree["a11y_tree"].append(
+        {
+            "className": "EditText",
+            "isEditable": True,
+            "isPassword": True,
+            "text": "private-password",
+            "boundsInScreen": {"left": 40, "top": 20, "right": 70, "bottom": 40},
+        }
+    )
+    phone = fake_device(driver=driver)
+    vault = DictCredentials({"login": "secret-value"}, device=phone)
+    config = MobileConfig()
+
+    async def consume(config, workflow, folder, goal, output, max_steps, session, timeout, **_):
+        step = await session.observe()
+        step, live = await session.screen.with_image(step)
+        assert live is not None and live.screenshot is not None
+        for value in ("secret-value", "private-password"):
+            assert (value in step.ui.formatted_text) is not mask_screens
+        with Image.open(BytesIO(live.render_screenshot(normalized=True))) as pixels:
+            expected = (0, 0, 0) if mask_screens else (255, 255, 255)
+            pixels = pixels.convert("RGB")
+            assert pixels.getpixel((15, 25)) == pixels.getpixel((45, 25)) == expected
+        await phone.tap(50, 50)
+        return ExecutionResult(success=False, device="fake")
+
+    monkeypatch.setattr(consumers, "_consume", consume)
+    await execute_workflow(
+        lambda **kwargs: None,
+        config,
+        phone,
+        "test",
+        (),
+        None,
+        1,
+        None,
+        lambda: RunMemory.for_executor(config, "android"),
+        record=True,
+        full_evidence=True,
+        extensions=[vault],
+        **({"mask_screens": True} if mask_screens else {}),
+        **({"mask_recordings": True} if mask_recordings else {}),
+    )
+    screens = list(tmp_path.glob("*/screens/1.*.json"))
+    assert len(screens) == 2
+    for screen in screens:
+        for value in ("secret-value", "private-password"):
+            assert (value in screen.read_text()) is not mask_recordings
+        with Image.open(screen.with_suffix(".png")) as pixels:
+            expected = (0, 0, 0) if mask_recordings else (255, 255, 255)
+            assert pixels.getpixel((15, 25)) == pixels.getpixel((45, 25)) == expected
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_borrowed_unmasked_screen_recorder_still_masks_agent_evidence(monkeypatch, tmp_path):
+    from mobilerun_agents.agent.memory.memory import RunMemory
+    from mobilerun_agents.agent.operators import consumers
+
+    phone = fake_device()
+    config = MobileConfig()
+    seen = []
+
+    async def consume(*args, **kwargs):
+        seen.append(kwargs["mask_recordings"])
+        return ExecutionResult(success=False, device="fake")
+
+    monkeypatch.setattr(consumers, "_consume", consume)
+    async with ScreenRecording(phone, runs_dir=tmp_path, mask=False) as recorder:
+        await execute_workflow(
+            lambda **kwargs: None,
+            config,
+            phone,
+            "test",
+            (),
+            None,
+            1,
+            None,
+            lambda: RunMemory.for_executor(config, "android"),
+            recorder=recorder,
+            mask_recordings=True,
+        )
+    assert seen == [True]
+
+
+@pytest.mark.anyio
+async def test_borrowed_unmasked_recorder_omits_agent_thought(tmp_path):
+    from mobilerun_agents import AgentOperator, Selection
+    from mobilerun_agents.agent.action_selector import ActionSelector
+    from mobilerun_agents.agent.models.selection import SelectedCall
+
+    marker = "fixture-private-thought"
+
+    class Selector(ActionSelector):
+        async def select(self, ctx, device, memory, registry):
+            return Selection(
+                thought=marker,
+                calls=[
+                    SelectedCall(
+                        tool_id="done",
+                        tool_name="complete",
+                        tool_kwargs={
+                            "success": True,
+                            "message": "done",
+                        },
+                    )
+                ],
+            )
+
+    phone = fake_device()
+    async with ScreenRecording(phone, runs_dir=tmp_path, mask=False) as recorder:
+        result = await AgentOperator(Selector(), recorder=recorder, mask_recordings=True).do(
+            phone, "goal"
+        )
+        assert result.success
+        evidence = recorder.run_dir / "agent.json"
+        assert not evidence.exists() or marker not in evidence.read_text()
+
+
+@pytest.mark.anyio
+async def test_direct_vault_failure_is_a_tool_invocation_error():
+    phone = fake_device()
+    vault = DictCredentials({}, device=phone)
+    with pytest.raises(ToolInvocationError, match="vault.type_secret"):
+        await vault.type_secret("missing")
 
 
 @pytest.mark.anyio
@@ -108,6 +300,20 @@ async def test_explicit_borrowing_preserves_hooks_and_respects_parent_scope(tmp_
                 await phone.tap(10, 20)
         await phone.tap(10, 20)
         assert recorder.step_index == 2
+
+
+@pytest.mark.anyio
+async def test_borrowed_recorder_requires_operator_vault_extension(tmp_path):
+    phone = fake_device()
+    vault = DictCredentials({"login": "synthetic-value"}, device=phone)
+    config = SimpleNamespace(recording=SimpleNamespace(enabled=True))
+    async with ActionRecording(phone, runs_dir=tmp_path) as recorder:
+        with pytest.raises(ValueError, match="vault"):
+            async with recording_session(
+                phone, True, config, recorder=recorder, extensions=[vault]
+            ):
+                pytest.fail("Borrowed a recorder without the vault")
+        assert vault.recorder is None
 
 
 @pytest.mark.anyio

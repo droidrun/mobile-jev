@@ -35,6 +35,8 @@ class PlanningOperator(RecordingOperator):
         extensions: Sequence[Extension] = (),
         recorder: ActionRecording | None = None,
         full_evidence: bool = False,
+        mask_screens: bool = False,
+        mask_recordings: bool = False,
     ) -> None:
         super().__init__(extensions=extensions)
         self._planner = planner
@@ -44,6 +46,9 @@ class PlanningOperator(RecordingOperator):
         self._record = record
         self._recorder = recorder
         self._full_evidence = full_evidence
+        self._mask_screens = mask_screens
+        self._mask_recordings = mask_recordings
+        self._screen_extensions: tuple[Extension, ...] = ()
 
     async def _execute(
         self,
@@ -90,7 +95,10 @@ class PlanningOperator(RecordingOperator):
             planning=True,
             record=self._record,
             extensions=self.extensions,
+            screen_extensions=self._screen_extensions,
             context_supplier=self.context,
             recorder=self._recorder if recorder is None else recorder,
             full_evidence=self._full_evidence,
+            mask_screens=self._mask_screens or config.agent.mask_screens,
+            mask_recordings=self._mask_recordings or config.recording.mask_recordings,
         )

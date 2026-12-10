@@ -36,6 +36,13 @@ Operators supply memory to workflows; selectors read the resulting messages.
 
 ## Write your own block
 
+Use a block to add context to an existing agent run. Register its factory below
+and enable its name in `agents.yaml`; the agent then renders it from live state
+on each memory read. This extends the prompt, not the storage backend: there is
+no public custom backend plug-in interface. Run memory uses LlamaIndex and a
+private in-memory SQLite engine by default; planning children get fresh executor
+memory. Avoid putting secrets in rendered text.
+
 Subclass `StateBlock[YourState, str]` or `StateBlock[YourState, list[ContentBlock]]`.
 Give the block a `name` and a `priority`, and implement `async def render(self, state)`
 to return text or native content blocks. `StateBlock` ignores short-term memory,
@@ -45,6 +52,8 @@ does nothing on put, and raises `TypeError` if read without `state=`. Override
 ```python
 # my_pkg/blocks.py
 from mobilerun_agents import AgentState, BlockContext, StateBlock
+
+PLUGIN_API_VERSION = 1
 
 
 class PriceWatch(StateBlock[AgentState, str]):

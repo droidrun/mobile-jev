@@ -126,7 +126,7 @@ async def test_native_uses_core_dispatch_once_and_safe_failure(tmp_path):
         fake_device(driver=driver) as phone,
         ActionRecording(phone, runs_dir=tmp_path) as rec,
     ):
-        tools = registry(phone, native_names={"type", "start_app"}, recorder=rec)
+        tools = registry(phone, native_names={"type", "start_app"})
         turn = Turn(device=phone, registry=tools)
         assert (await execute_tool(turn, "type", text="ordinary text")).success
         assert await execute_tool(turn, "start_app", app_id="sample") == ActionResult(
@@ -278,15 +278,13 @@ async def test_unbound_vault_still_offers_metadata_but_cannot_type():
 async def test_credential_atomic_records_reference_not_value(tmp_path):
     marker = "fixture-credential-value"
     driver = FakeDriver()
-    async with (
-        fake_device(driver=driver) as phone,
-        ActionRecording(phone, runs_dir=tmp_path) as rec,
-    ):
+    async with fake_device(driver=driver) as phone:
         vault = DictCredentials({"work": marker}, device=phone)
-        tools = registry(phone, vault, native_names={"type"}, recorder=rec)
-        turn = Turn(device=phone, registry=tools)
-        assert (await execute_tool(turn, "vault__type_secret_work")).success
-        assert (await execute_tool(turn, "type", text="ordinary")).success
+        async with ActionRecording(phone, runs_dir=tmp_path, extensions=[vault]) as rec:
+            tools = registry(phone, vault, native_names={"type"})
+            turn = Turn(device=phone, registry=tools)
+            assert (await execute_tool(turn, "vault__type_secret_work")).success
+            assert (await execute_tool(turn, "type", text="ordinary")).success
     text = (rec.run_dir / "steps.jsonl").read_text()
     assert marker not in text
     first, second = map(json.loads, text.splitlines())
@@ -331,8 +329,8 @@ async def test_recorded_credential_alias_builds_and_replays_against_same_vault(
             "unscoped": "vault__type_secret__encoded_u_n776f726b",
         }
         vault = DictCredentials(data, device=phone)
-        async with ActionRecording(phone, runs_dir=tmp_path) as rec:
-            tools = registry(phone, vault, recorder=rec)
+        async with ActionRecording(phone, runs_dir=tmp_path, extensions=[vault]) as rec:
+            tools = registry(phone, vault)
             turn = Turn(device=phone, registry=tools)
             assert (await execute_tool(turn, names[state])).success
         steps_path = rec.run_dir / "steps.jsonl"
@@ -365,8 +363,8 @@ async def test_recorded_extension_input_alias_replays(tmp_path, monkeypatch):
 
     service = Service()
     async with fake_device() as phone:
-        async with ActionRecording(phone, runs_dir=tmp_path) as rec:
-            tools = registry(phone, service, recorder=rec)
+        async with ActionRecording(phone, runs_dir=tmp_path, extensions=[service]) as rec:
+            tools = registry(phone, service)
             turn = Turn(device=phone, registry=tools)
             assert (await execute_tool(turn, "bench__ping", wireText="ready")).success
         steps_path = rec.run_dir / "steps.jsonl"
@@ -403,8 +401,8 @@ async def test_recorded_atomic_input_alias_builds_and_replays(tmp_path, monkeypa
 
     service = Service()
     async with fake_device() as phone:
-        async with ActionRecording(phone, runs_dir=tmp_path) as rec:
-            tools = registry(phone, service, recorder=rec)
+        async with ActionRecording(phone, runs_dir=tmp_path, extensions=[service]) as rec:
+            tools = registry(phone, service)
             assert (await execute_tool(Turn(device=phone, registry=tools), "bench__ready")).success
         steps_path = rec.run_dir / "steps.jsonl"
         row = json.loads(steps_path.read_text())
@@ -417,7 +415,7 @@ async def test_recorded_atomic_input_alias_builds_and_replays(tmp_path, monkeypa
 
 
 @pytest.mark.anyio
-async def test_opaque_atomic_is_not_recorded_or_published(tmp_path, monkeypatch):
+async def test_opaque_atomic_records_underlying_extension_call(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILERUN_MACRO_DIRECTORY", str(tmp_path / "macros"))
 
     def opaque(bound):
@@ -431,16 +429,21 @@ async def test_opaque_atomic_is_not_recorded_or_published(tmp_path, monkeypatch)
         async def fixed(self) -> None:
             """Perform an opaque action with the same name as its alias."""
 
-    async with fake_device() as phone, ActionRecording(phone, runs_dir=tmp_path) as rec:
-        tools = registry(phone, Service(), recorder=rec)
+    service = Service()
+    async with (
+        fake_device() as phone,
+        ActionRecording(phone, runs_dir=tmp_path, extensions=[service]) as rec,
+    ):
+        tools = registry(phone, service)
         turn = Turn(device=phone, registry=tools)
         assert (await execute_tool(turn, "bench__fixed")).success
         assert (await execute_tool(turn, "bench__ping", text="ready")).success
     steps_path = rec.run_dir / "steps.jsonl"
-    [row] = map(json.loads, steps_path.read_text().splitlines())
-    assert row["ok"] and row["args"]["name"] == "bench.ping"
+    rows = list(map(json.loads, steps_path.read_text().splitlines()))
+    assert all(row["ok"] for row in rows)
+    assert [row["args"]["name"] for row in rows] == ["bench.fixed", "bench.ping"]
     steps = load_macro(build_macro(steps_path, "safe-actions"))
-    assert [step.action.arguments["name"] for step in steps] == ["bench.ping"]
+    assert [step.action.arguments["name"] for step in steps] == ["bench.fixed", "bench.ping"]
 
 
 def test_instance_attribute_cannot_expose_phone_number_send(monkeypatch):
@@ -507,8 +510,12 @@ async def test_bad_args_never_write_a_row_and_nested_dispatch_is_guarded(tmp_pat
             """Fail inside the call."""
             raise RuntimeError("fixture failure")
 
-    async with fake_device() as phone, ActionRecording(phone, runs_dir=tmp_path) as rec:
-        tools = registry(phone, Parent(), recorder=rec)
+    parent = Parent()
+    async with (
+        fake_device() as phone,
+        ActionRecording(phone, runs_dir=tmp_path, extensions=[parent]) as rec,
+    ):
+        tools = registry(phone, parent)
         turn = Turn(device=phone, registry=tools)
         with tool_dispatch_guard(lambda info: seen.append(info.canonical_name)):
             assert not (await execute_tool(turn, "bench__ping", text=4)).success
@@ -518,7 +525,7 @@ async def test_bad_args_never_write_a_row_and_nested_dispatch_is_guarded(tmp_pat
     rows = [json.loads(row) for row in (rec.run_dir / "steps.jsonl").read_text().splitlines()]
     assert [(row["ok"], row["error"]) for row in rows] == [
         (False, "returned_false"),
-        (False, "ToolInvocationError"),
+        (False, "RuntimeError"),
     ]
 
 

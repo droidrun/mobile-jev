@@ -81,6 +81,25 @@ def test_installed_operator_can_be_selected(monkeypatch, connection):
     plugin.do.assert_awaited_once_with(connection.device, "goal", max_steps=None)
 
 
+@pytest.mark.parametrize("setting", ["agent", "recording"])
+def test_plugin_rejects_config_mask_options(monkeypatch, connection, setting):
+    from mobilerun_agents.config.user_config import MobileConfig
+
+    module = import_module("mobilerun_agents.cli.agent.run")
+    config = MobileConfig()
+    if setting == "agent":
+        config.agent.mask_screens = True
+    else:
+        config.recording.mask_recordings = True
+    monkeypatch.setattr(module, "load_config", lambda _: config)
+    loader = Mock()
+    monkeypatch.setattr(module, "load_operator", loader)
+    result = CliRunner().invoke(run, ["goal", "serial", "--operator", "custom"])
+    assert result.exit_code == 2
+    assert "--operator cannot be combined" in result.output
+    loader.assert_not_called()
+
+
 @pytest.mark.parametrize("no_record", [False, True])
 def test_cli_loads_operator_entry_point(monkeypatch, connection, tmp_path, no_record):
     from importlib.metadata import EntryPoint
@@ -123,7 +142,7 @@ def test_plugin_options_conflict_before_loading_config_or_connecting(monkeypatch
     result = CliRunner().invoke(run, ["goal", "serial", flag, value, "--operator", "custom"])
 
     assert result.exit_code == 2, result.exception
-    assert "--operator cannot be combined with --setup or --vision." in result.output
+    assert "--operator cannot be combined with --setup, --vision, --mask" in result.output
     config.assert_not_called()
     device_config.assert_not_called()
     client.assert_not_called()
@@ -146,11 +165,98 @@ def test_recording_override_is_forwarded_to_the_selected_operator(
 
     assert result.exit_code == 0, result.output
     if planner is None:
-        agent.assert_called_once_with(selector=spec.selector, record=record)
+        agent.assert_called_once_with(
+            selector=spec.selector,
+            record=record,
+            full_evidence=False,
+            mask_screens=False,
+            mask_recordings=False,
+        )
         planning.assert_not_called()
     else:
-        planning.assert_called_once_with(planner=planner, executor=spec.executor, record=record)
+        planning.assert_called_once_with(
+            planner=planner,
+            executor=spec.executor,
+            record=record,
+            full_evidence=False,
+            mask_screens=False,
+            mask_recordings=False,
+        )
         agent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("flags", "screen_mask", "recording_mask"),
+    [
+        ([], False, False),
+        (["--mask"], True, False),
+        (["--mask-recording"], False, True),
+        (["--mask", "--mask-recording"], True, True),
+    ],
+)
+def test_agent_run_flags_independently_mask_tree_and_image(
+    monkeypatch, connection, tmp_path, flags, screen_mask, recording_mask
+):
+    from io import BytesIO
+
+    from mobilerun.core.credentials import DictCredentials
+    from PIL import Image
+
+    from mobilerun_agents.agent.operators import consumers
+
+    monkeypatch.setenv("MOBILERUN_RUNS_DIR", str(tmp_path))
+    monkeypatch.setenv("MOBILERUN_RUN_SETTLE_SECONDS", "0")
+    image = BytesIO()
+    Image.new("RGB", (100, 200), "white").save(image, format="PNG")
+    driver = connection.driver
+    driver.screenshot_bytes = image.getvalue()
+    driver.ui_tree["a11y_tree"][0].update(
+        text="private-password",
+        contentDescription="password description",
+        hint="password hint",
+        isPassword=True,
+    )
+    driver.ui_tree["a11y_tree"].append(
+        {
+            "className": "TextView",
+            "text": "vault-value",
+            "boundsInScreen": {"left": 40, "top": 20, "right": 70, "bottom": 40},
+        }
+    )
+    values = ("private-password", "password description", "password hint", "vault-value")
+
+    module = import_module("mobilerun_agents.cli.agent.run")
+    monkeypatch.setattr(module, "build_setup", AsyncMock(return_value=Mock(planner=None)))
+    monkeypatch.setattr(
+        module,
+        "AgentOperator",
+        lambda **kw: AgentOperator(extensions=[DictCredentials({"login": "vault-value"})], **kw),
+    )
+
+    async def consume(config, workflow, folder, goal, output, max_steps, session, timeout, **_):
+        step = await session.observe(screenshot=True)
+        live = session.screen.current(step)
+        assert live is not None
+        for value in values:
+            assert (value in step.ui.model_dump_json()) is not screen_mask
+        with Image.open(BytesIO(live.render_screenshot(normalized=True))) as pixels:
+            expected = (0, 0, 0) if screen_mask else (255, 255, 255)
+            pixels = pixels.convert("RGB")
+            assert pixels.getpixel((15, 25)) == pixels.getpixel((45, 25)) == expected
+        await session.device.tap(50, 50)
+        return ExecutionResult(success=True, device="fake")
+
+    monkeypatch.setattr(consumers, "_consume", consume)
+    result = CliRunner().invoke(run, ["goal", "serial", "--full-evidence", *flags])
+    assert result.exit_code == 0, (result.output, result.exception)
+    screens = list(tmp_path.glob("*/screens/1.*.json"))
+    assert len(screens) == 2
+    for screen in screens:
+        for value in values:
+            assert (value in screen.read_text()) is not recording_mask
+        with Image.open(screen.with_suffix(".png")) as pixels:
+            expected = (0, 0, 0) if recording_mask else (255, 255, 255)
+            assert pixels.getpixel((15, 25)) == pixels.getpixel((45, 25)) == expected
 
 
 def test_unknown_setup_reports_error_after_device_connects(connection):

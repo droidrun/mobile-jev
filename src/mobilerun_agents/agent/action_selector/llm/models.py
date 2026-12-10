@@ -10,6 +10,7 @@ from llama_index.llms.ollama import Ollama
 from llama_index.llms.openai.responses import OpenAIResponses
 from llama_index.llms.openai_like import OpenAILike, OpenAILikeResponses
 from llama_index.llms.openrouter import OpenRouter
+from pydantic import Field
 
 from mobilerun_agents.config.settings import get_agent_settings
 
@@ -18,16 +19,22 @@ NativeToolAPI = Literal["responses", "chat_completions", "anthropic", "gemini"]
 
 # LlamaIndex retries the call; disable nested retries on its OpenAI client.
 class _Responses(OpenAIResponses):
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
+
     def _get_credential_kwargs(self, is_async: bool = False) -> dict[str, Any]:
         return super()._get_credential_kwargs(is_async) | {"max_retries": 0}
 
 
 class _Chat(OpenAILike):
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
+
     def _get_credential_kwargs(self, is_async: bool = False) -> dict[str, Any]:
         return super()._get_credential_kwargs(is_async) | {"max_retries": 0}
 
 
 class _CompatibleResponses(OpenAILikeResponses):
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
+
     def _get_credential_kwargs(self, is_async: bool = False) -> dict[str, Any]:
         return super()._get_credential_kwargs(is_async) | {"max_retries": 0}
 
@@ -37,6 +44,8 @@ class _DeepSeek(_Chat):
 
 
 class _Router(OpenRouter):
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
+
     def _get_credential_kwargs(self, is_async: bool = False) -> dict[str, Any]:
         return super()._get_credential_kwargs(is_async) | {"max_retries": 0}
 

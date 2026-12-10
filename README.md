@@ -47,6 +47,8 @@ Export a concrete `mobilerun.core.operator.Operator` subclass constructible with
 
 To add context without replacing the operator, [write a memory block](src/mobilerun_agents/agent/memory/README.md#write-your-own-block). Register its factory in `mobilerun.memory_blocks`, or pass it to an operator's `memory_blocks` mapping, then enable it by name in `agents.yaml`.
 
+To run your own agent implementation, [connect an operator plugin](src/mobilerun_agents/agent/operators/README.md#connect-your-operator-to-the-agent-cli).
+
 ## Defaults
 
 | Setting | Default |
@@ -70,12 +72,22 @@ By default the agent uses framework action hooks without wrapping the core devic
 | Recording | What the framework saves |
 |---|---|
 | `ActionRecording` (default) | Actions, replayable arguments, outcome and timing. Vault input uses references; other typed input may be recorded. No extra observations for recording. |
-| `ScreenRecording` or `full_evidence=True` | Action evidence plus before/after fingerprints, screen data and screenshots (both may contain typed values) when available. |
+| `ScreenRecording` or `full_evidence=True` | Action evidence plus before/after fingerprints, screen data and screenshots when available. Masking has limits; see Secrets below. |
 | Recording veto or opt-out | No recording for the run, including with a borrowed recorder. |
 
-The framework writes `run.json`, `steps.jsonl`, and, for full recording, `screens/` under `<MOBILERUN_RUNS_DIR>/<run_id>/`. The agent adds `agent.json` with reasoning linked to step IDs. Published macros use `<MOBILERUN_MACRO_DIRECTORY>/<name>/vN.jsonl`. Actions-only macros replay without screen guards; repair needs a recorded after fingerprint. Treat run records, screenshots and macros as private device data.
+The framework writes `run.json`, `steps.jsonl`, and, for full recording, `screens/` under `<MOBILERUN_RUNS_DIR>/<run_id>/`. The agent adds `agent.json` with reasoning linked to step IDs; when recording masking is enabled, it omits free-form reasoning, plans and memory that could repeat raw screens. Published macros use `<MOBILERUN_MACRO_DIRECTORY>/<name>/vN.jsonl`. Actions-only macros replay without screen guards; repair needs a recorded after fingerprint. Treat run records, screenshots and macros as private device data.
 
-Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. Treat run data, screenshots and macros as private device data. Product telemetry includes the raw task goal; set `DO_NOT_TRACK=1` to opt out. This does not control opt-in OpenTelemetry tracing.
+Use `mobilerun --debug agent run …` for selector choices, model-call diagnostics, run details and tracebacks. Treat run data, screenshots and macros as private device data.
+
+### Telemetry
+
+Product telemetry sends `run_started` (including the raw task goal and settings), `app_visited`, and `run_finished` via `mobilerun.telemetry`. Set `DO_NOT_TRACK=1` to opt out. This does not control opt-in OpenTelemetry tracing.
+
+### Secrets
+
+Both outputs are raw by default. Use `mask_screens=True` / `--mask` for model input and `mask_recordings=True` / `--mask-recording` for operator-owned full evidence (`--full-evidence` on `agent run`). Each replaces password and held vault values in its UI tree text, descriptions and hints with `***` and blacks out their screenshot areas. Borrowed recordings keep their own `ScreenRecording(mask=...)` setting. Pass credential providers as extensions. Matching is exact-string based: transformed or partial values may remain visible. A cloud vault supplies only values fetched in its session.
+
+When masking is enabled, screenshots are withheld if the tree is unavailable or a sensitive region has unusable bounds. The tree and screenshot are separate device reads, so other sensitive content can still appear. Raw tap targets (for example `snapshot.element(i).text`) are not masked. Treat screen data and recordings as sensitive.
 
 See [demo instructions](tests/demo/README.md), [contributing](CONTRIBUTING.md), and [MIT license](LICENSE).
 Plugin entry-point modules declare `PLUGIN_API_VERSION = 1` for Mobilerun's loader.

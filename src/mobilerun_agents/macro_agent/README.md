@@ -54,14 +54,14 @@ a recorded after fingerprint. Repair refuses if recording is disabled by agent
 config, `MOBILERUN_AGENT_RECORDING_ENABLED`, `record=False`, or an enclosing
 recording veto. It also refuses after dispatch of an unclassified extension call.
 
-An operator-owned replay recording uses full capture (including unredacted
-screenshots) if any selected step has an after fingerprint, actions-only capture
+An operator-owned replay recording uses full capture if any selected step has an after fingerprint, actions-only capture
 otherwise. Pass an already-entered `recorder=` on the same phone to reuse it at
 its original capture level; the operator does not finalize or detach it. A new
 run records native attempts and, on failure, the source and original failed step
 index. Each attempted extension invocation gets one audit row with its canonical
 tool name and replayable arguments instead of separate rows for its native actions.
 Credential rows record the vault reference, not the value typed.
+Both outputs are raw by default. Use `mask_screens=True` / `--mask` for model input and `mask_recordings=True` / `--mask-recording` for operator-owned full evidence. Each replaces password and held vault values in its UI tree text, descriptions and hints with `***` and blacks out their screenshot areas. Borrowed recordings keep their own `ScreenRecording(mask=...)` setting. With masking enabled, missing trees or unusable sensitive bounds cause screenshots to be withheld. See [masking limits](../../../README.md#secrets). A custom operator cannot take over a vault-aware handoff or a handoff with agent masking enabled.
 Preflight and before-screen guard failures produce no attempt row; a denied
 invocation produces one failed row without running the extension. A mismatch
 after a credential dispatch refuses agent repair, and output extraction is also

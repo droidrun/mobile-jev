@@ -138,7 +138,7 @@ async def run(
             rec = None
             if record:
                 rec = await stack.enter_async_context(
-                    ActionRecording(device, runs_dir=tmp_path / "runs")
+                    ActionRecording(device, runs_dir=tmp_path / "runs", extensions=extensions)
                 )
             stack.enter_context(recording_scope(enabled=not veto))
 
@@ -150,7 +150,6 @@ async def run(
                 settings.get("output"),
                 extensions=extensions,
                 screen=screen,
-                recorder=rec,
             )
             session = RunSession(device, screen, registry, rec)
             workflow = AgentWorkflow(

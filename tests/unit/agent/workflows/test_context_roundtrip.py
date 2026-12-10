@@ -67,7 +67,7 @@ def test_live_observation_keeps_prefilled_password_field_targetable():
             return action == "device.tap_element"
 
         async with fake_device(driver=driver, hitl_gate=approve) as device:
-            screen = StepScreen(ScreenProvider(device))
+            screen = StepScreen(ScreenProvider(device, mask=True))
             snapshot = await screen.observe()
             assert (await _tap_index(device, screen, snapshot)).success
             assert [call for call in driver.calls if call[0] == "tap"] == [("tap", (40, 20), {})]
@@ -75,8 +75,8 @@ def test_live_observation_keeps_prefilled_password_field_targetable():
 
     snapshot = asyncio.run(check())
     field = snapshot.ui.element(1)
-    assert field is not None and field.label == marker
-    assert marker in snapshot.ui.formatted_text
+    assert field is not None and field.label == "***"
+    assert marker not in snapshot.ui.formatted_text
 
 
 class AgentProbe(Workflow):

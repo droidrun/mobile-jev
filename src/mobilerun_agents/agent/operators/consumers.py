@@ -9,7 +9,7 @@ from typing import Protocol, TypeVar
 from uuid import uuid4
 
 from mobilerun.core.extensions import Extension
-from mobilerun.core.runs import ActionRecording
+from mobilerun.core.runs import ActionRecording, ScreenRecording
 from mobilerun.core.screen import ScreenProvider
 from mobilerun.macro import MacroError, build_macro
 from mobilerun.models.recording import RunStatus, RunStep
@@ -71,20 +71,39 @@ async def execute_workflow(
     record: bool | None = None,
     *,
     extensions: Sequence[Extension] = (),
+    screen_extensions: Sequence[Extension] = (),
     context_supplier: ContextSupplier | None = None,
     recorder: ActionRecording | None = None,
     full_evidence: bool = False,
+    mask_screens: bool = False,
+    mask_recordings: bool = False,
 ) -> ExecutionResult[T]:
     status: RunStatus = "failed"
     folder = None
+    all_extensions = (
+        *extensions,
+        *(extra for extra in screen_extensions if not any(extra is tool for tool in extensions)),
+    )
     async with recording_session(
-        device, record, config, recorder=recorder, full_evidence=full_evidence
+        device,
+        record,
+        config,
+        recorder=recorder,
+        full_evidence=full_evidence,
+        extensions=all_extensions,
+        mask_recordings=mask_recordings,
     ) as (active, owned):
         try:
             folder = active.start_run() if active is not None else None
             memory = memory_factory()
             try:
-                screen = StepScreen(ScreenProvider(device))
+                screen = StepScreen(
+                    ScreenProvider(
+                        device,
+                        mask=mask_screens,
+                        extensions=active.extensions if active is not None else all_extensions,
+                    )
+                )
                 registry = ToolRegistry.from_tools(
                     device,
                     tools if planning else [*tools, *block_tools(memory.memory_blocks)],
@@ -93,13 +112,22 @@ async def execute_workflow(
                     config.agent.decision,
                     extensions=extensions,
                     screen=screen,
-                    recorder=active,
                 )
                 session = RunSession(device, screen, registry, active, context_supplier)
                 manager = await run_resources(session, memory)
                 workflow = factory(timeout=timeout, resource_manager=manager)
                 result = await _consume(
-                    config, workflow, folder, goal, output, max_steps, session, timeout
+                    config,
+                    workflow,
+                    folder,
+                    goal,
+                    output,
+                    max_steps,
+                    session,
+                    timeout,
+                    mask_recordings=(
+                        mask_recordings or (isinstance(active, ScreenRecording) and active.mask)
+                    ),
                 )
             finally:
                 try:
@@ -140,6 +168,8 @@ async def _consume(
     max_steps: int,
     session: RunSession,
     timeout: float | None = None,
+    *,
+    mask_recordings: bool = False,
 ) -> ExecutionResult[T]:
     run_id = folder.name if folder is not None else uuid4().hex
     evidence = AgentEvidence(folder) if folder is not None else None
@@ -189,7 +219,8 @@ async def _consume(
         return message or status.reason
 
     def append(kind: AgentEntryKind, text: str, step_ids: list[int]) -> None:
-        if evidence is not None:
+        # Free-form model and memory text can repeat raw screens verbatim.
+        if evidence is not None and (not mask_recordings or kind == "tool"):
             evidence.append(AgentEntry(kind=kind, text=text, step_ids=step_ids))
 
     def flush(step_ids: list[int]) -> None:
@@ -216,7 +247,7 @@ async def _consume(
         batch.clear()
 
     async with (
-        memory_evidence_scope(evidence is not None),
+        memory_evidence_scope(evidence is not None and not mask_recordings),
         trace_run(config.tracing, run_id) as trace,
     ):
         handler = workflow.run(goal=goal, max_steps=max_steps)
