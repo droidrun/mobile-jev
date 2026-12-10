@@ -731,6 +731,7 @@ async def test_message_reads_use_ordinary_agent_evidence(config, caplog, kind, a
             return [
                 Item(
                     id="fixture-message",
+                    kind="message",
                     body=secret,
                     createdAt="2026-01-01T00:00:00Z",
                     occurredAt="2026-01-01T00:00:00Z",
