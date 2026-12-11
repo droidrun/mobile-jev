@@ -1,0 +1,11 @@
+{% if repeats %}
+{{ action }}{% if target %} on {{ target }}{% endif %} repeated {{ repeats }}× — it isn't working; try a different element or action
+{% endif %}
+{% if last is not none %}
+You were on this screen at step {{ last.step }}. Last action here: {{ last.action.name }}{% if last_target %} on {{ last_target }}{% endif %} {{ '✓' if last.ok else '✗' }} · {{ last_change }}.
+{% endif %}
+{% if unchanged %}
+The screen was unchanged after {{ unchanged }} consecutive steps. Try a different approach or complete.
+{% elif visits %}
+You have been on this screen {{ visits }} times. Try a different approach or complete.
+{% endif %}

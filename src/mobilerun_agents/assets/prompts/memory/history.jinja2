@@ -1,0 +1,4 @@
+{% for step, actions, change in steps %}
+{{ step }} · {{ actions | join(' · ') }} · {{ change }}
+{% endfor %}
+{{ progress }}
