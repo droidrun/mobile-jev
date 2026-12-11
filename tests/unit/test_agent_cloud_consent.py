@@ -132,6 +132,10 @@ def test_potentially_paid_cloud_resume_requires_consent(
         resume.assert_not_awaited()
         assert ("not approved" if interactive else "pass --yes") in result.output
     if interactive and not flags:
-        prompt.assert_awaited_once_with("Approve device resume (charges may apply)?", default=False)
+        prompt.assert_awaited_once_with(
+            "Approve device resume?\n"
+            "Phone time uses included credits first, then prepaid credits and permitted paid overage.",
+            default=True,
+        )
     else:
         prompt.assert_not_awaited()

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = {file = "LICENSE"}
 dependencies = [
-  "mobilerun>=0.9.0,<0.10", "mobilerun-core>=2.0.0,<3", "mobilerun-sdk>=6.4.0,<7",
+  "mobilerun>=1.0.0,<2", "mobilerun-core>=2.0.0,<3", "mobilerun-sdk>=6.4.0,<7",
   "llama-index-core>=0.14.26", "llama-index-workflows>=2.16.0",
   "llama-index-llms-openai>=0.9.0", "llama-index-llms-openai-like>=0.9.0",
   "llama-index-llms-google-genai>=0.12.0", "llama-index-llms-ollama>=0.12.0",
@@ -40,7 +40,7 @@ sources = ["src"]
 include = ["/src", "/pyproject.toml", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/AGENTS.md", "/LICENSE", "/scripts", "/tests", "/uv.lock"]
 
 [tool.uv.sources]
-mobilerun = { git = "https://github.com/Cyro292/mobilerun.git", rev = "1d6429f8a30133ada236716a6808c54c1f1f3b6a" }
+mobilerun = { git = "https://github.com/droidrun/mobilerun.git", rev = "4c7d4f3c65601399cba720cc8a0c18b2361f30de" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

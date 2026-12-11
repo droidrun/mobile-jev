@@ -15,7 +15,7 @@ Set the provider API key in the environment or save it with `agent providers add
 
 ## Operators
 
-This version pairs with `mobilerun==0.9.0`, `mobilerun-core==2.0.0`, and `mobilerun-sdk==6.4.0`. Pass a core `AsyncDevice` to each operator call. The caller owns the device and any supplied extensions.
+This version pairs with `mobilerun==1.0.0`, `mobilerun-core==2.0.0`, and `mobilerun-sdk==6.4.0`. Pass a core `AsyncDevice` to each operator call. The caller owns the device and any supplied extensions.
 
 ```python
 from mobilerun_agents import AgentOperator, MacroAgentOperator, PlanningOperator

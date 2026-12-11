@@ -19,8 +19,8 @@ def test_metadata():
             continue
         specifiers = {(item.operator, item.version) for item in dependency.specifier}
         if dependency.name in {"mobilerun", "mobilerun-core", "mobilerun-sdk"}:
-            floors = {"mobilerun": "0.9.0", "mobilerun-core": "2.0.0", "mobilerun-sdk": "6.4.0"}
-            ceilings = {"mobilerun": "0.10", "mobilerun-core": "3", "mobilerun-sdk": "7"}
+            floors = {"mobilerun": "1.0.0", "mobilerun-core": "2.0.0", "mobilerun-sdk": "6.4.0"}
+            ceilings = {"mobilerun": "2", "mobilerun-core": "3", "mobilerun-sdk": "7"}
             assert (">=", floors[dependency.name]) in specifiers
             assert ("<", ceilings[dependency.name]) in specifiers
         else:
@@ -29,6 +29,7 @@ def test_metadata():
     sources = metadata["tool"]["uv"]["sources"]
     assert set(sources) == {"mobilerun"}
     assert sources["mobilerun"]["rev"]
+    assert sources["mobilerun"]["git"] == "https://github.com/droidrun/mobilerun.git"
     groups = data["entry-points"]
     assert groups["mobilerun.operators"] == {
         "agent": "mobilerun_agents:AgentOperator",

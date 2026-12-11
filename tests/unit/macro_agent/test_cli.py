@@ -247,14 +247,14 @@ def test_direct_agent_replay_preflights_commerce_before_opening(
     )
     confirmations = []
 
-    async def reject(label, *, yes):
-        confirmations.append((label, yes))
+    async def reject(label, *, yes, billing):
+        confirmations.append((label, yes, billing))
         raise RuntimeError("not authorized")
 
     monkeypatch.setattr(module, "confirm_paid_action", reject)
     result = CliRunner().invoke(macro_agent, ["replay", str(path), "emulator-5554"])
     assert str(result.exception) == "not authorized"
-    assert confirmations == [("Send 1 SMS", False)]
+    assert confirmations == [("Send 1 SMS", False, module.SMS_BILLING)]
 
 
 @pytest.fixture

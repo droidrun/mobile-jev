@@ -660,11 +660,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.12"
+version = "4.5.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/52/aa/8ccff8da9a27e089727fcffd3c5b61708383217e47eb1e1b8af37b1dd166/filelock-4.2.12.tar.gz", hash = "sha256:7e7da24d3ac39268b0f156e56870001de44886318f092f9d851e692f7114d6dd", size = 680837, upload-time = "2026-11-18T01:20:03.951Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/bc/d42fd37c75c77f88321b43999f4240b61e3366714aeae101ac816666d275/filelock-4.5.0.tar.gz", hash = "sha256:1b2ac1aef79147ee7493314a3e2699cf5d84987f18880b3fd6454fbd16c65a7b", size = 765966, upload-time = "2026-12-10T23:09:43.453Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/c9/eb6b6528c7edb958d4c24ac47a8b94113d9de36e4cfc6eecd599b1a4f349/filelock-4.2.12-py3-none-any.whl", hash = "sha256:21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9", size = 222442, upload-time = "2026-11-18T01:20:02.439Z" },
+    { url = "https://files.pythonhosted.org/packages/57/ca/62b2275000737a823460bde3e9f89173726738fb2303a68a2a6742dd42a2/filelock-4.5.0-py3-none-any.whl", hash = "sha256:a8ddb01559ffd4c9c946fca85ab44e6f02510d6274b95a6a6c465644b953fa36", size = 249200, upload-time = "2026-12-10T23:09:41.781Z" },
 ]
 
 [[package]]
@@ -1414,8 +1414,8 @@ wheels = [
 
 [[package]]
 name = "mobilerun"
-version = "0.9.0"
-source = { git = "https://github.com/Cyro292/mobilerun.git?rev=1d6429f8a30133ada236716a6808c54c1f1f3b6a#1d6429f8a30133ada236716a6808c54c1f1f3b6a" }
+version = "1.0.0"
+source = { git = "https://github.com/droidrun/mobilerun.git?rev=4c7d4f3c65601399cba720cc8a0c18b2361f30de#4c7d4f3c65601399cba720cc8a0c18b2361f30de" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
@@ -1509,7 +1509,7 @@ requires-dist = [
     { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
     { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
     { name = "llama-index-workflows", specifier = ">=2.16.0" },
-    { name = "mobilerun", git = "https://github.com/Cyro292/mobilerun.git?rev=1d6429f8a30133ada236716a6808c54c1f1f3b6a" },
+    { name = "mobilerun", git = "https://github.com/droidrun/mobilerun.git?rev=4c7d4f3c65601399cba720cc8a0c18b2361f30de" },
     { name = "mobilerun-core", specifier = ">=2.0.0,<3" },
     { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
