@@ -16,7 +16,7 @@ def test_cli_logging_levels_and_routing(debug, env, monkeypatch, capsys, caplog)
         monkeypatch.delenv("MOBILERUN_LOG_LEVEL", raising=False)
     transport = [
         logging.getLogger(name)
-        for name in ("mobilerun", "mobilerun.clients.portal", "httpx", "httpcore", "urllib3")
+        for name in ("mobilerun", "mobilerun_core_local", "httpx", "httpcore", "urllib3")
     ]
     agent = logging.getLogger("mobilerun_agents")
     for logger in [*transport, agent]:

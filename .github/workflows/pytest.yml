@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 env:
-  FRAMEWORK_REF: 1d6429f8a30133ada236716a6808c54c1f1f3b6a
+  FRAMEWORK_REF: 4c7d4f3c65601399cba720cc8a0c18b2361f30de
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: Cyro292/mobilerun
+          repository: droidrun/mobilerun
           ref: ${{ env.FRAMEWORK_REF }}
           path: paired-framework
           submodules: true
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: Cyro292/mobilerun
+          repository: droidrun/mobilerun
           ref: ${{ env.FRAMEWORK_REF }}
           path: paired-framework
           submodules: true

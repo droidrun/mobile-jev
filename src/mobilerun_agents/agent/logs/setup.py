@@ -20,7 +20,7 @@ class _AgentHandler(CLILogHandler):
 
 
 def _shared_log(record: logging.LogRecord) -> bool:
-    # Base Portal and some add-on selectors both log directly to 'mobilerun'.
+    # Some add-on selectors log directly to the shared framework logger.
     return record.levelno >= logging.INFO or "/mobilerun_agents/" in record.pathname.replace(
         "\\", "/"
     )
@@ -56,7 +56,7 @@ def configure_cli_logging(debug: bool) -> None:
     elif not transport_debug and _shared_log not in shared.filters:
         restore.callback(shared.removeFilter, _shared_log)
         shared.addFilter(_shared_log)
-    for name in ("mobilerun.clients.portal", "httpx", "httpcore", "urllib3"):
+    for name in ("mobilerun_core_local", "httpx", "httpcore", "urllib3"):
         logger = logging.getLogger(name)
         restore.callback(logger.setLevel, logger.level)
         logger.setLevel(logging.DEBUG if transport_debug else logging.INFO)
