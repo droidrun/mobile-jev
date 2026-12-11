@@ -26,10 +26,9 @@ def test_metadata():
         else:
             assert len(specifiers) == 1
             assert next(iter(specifiers))[0] == ">="
-    sources = metadata["tool"]["uv"]["sources"]
-    assert set(sources) == {"mobilerun"}
-    assert sources["mobilerun"]["rev"]
-    assert sources["mobilerun"]["git"] == "https://github.com/droidrun/mobilerun.git"
+    sources = metadata["tool"].get("uv", {}).get("sources", {})
+    assert not any(isinstance(source, dict) and "git" in source for source in sources.values())
+    assert "mobilerun" not in sources
     groups = data["entry-points"]
     assert groups["mobilerun.operators"] == {
         "agent": "mobilerun_agents:AgentOperator",

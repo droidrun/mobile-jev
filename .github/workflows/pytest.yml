@@ -2,8 +2,6 @@ name: Pytest
 on: [push, pull_request]
 permissions:
   contents: read
-env:
-  FRAMEWORK_REF: 4c7d4f3c65601399cba720cc8a0c18b2361f30de
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -12,12 +10,6 @@ jobs:
         python: ['3.11', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: droidrun/mobilerun
-          ref: ${{ env.FRAMEWORK_REF }}
-          path: paired-framework
-          submodules: true
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v5
         with:
@@ -25,8 +17,7 @@ jobs:
       - run: uv venv --python ${{ matrix.python }} .venv
       - run: uv build
       - run: uv build --wheel --out-dir .build/sdist-wheel dist/*.tar.gz
-      - run: uv build --wheel --out-dir .build/paired paired-framework
-      - run: uv pip install --python .venv/bin/python .build/paired/*.whl dist/*.whl pytest packaging
+      - run: uv pip install --python .venv/bin/python dist/*.whl pytest packaging
       - run: .venv/bin/python -m pytest tests/packaging -q
   integration:
     runs-on: ubuntu-latest
@@ -35,24 +26,17 @@ jobs:
         python: ['3.11', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: droidrun/mobilerun
-          ref: ${{ env.FRAMEWORK_REF }}
-          path: paired-framework
-          submodules: true
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - run: uv venv --python ${{ matrix.python }} .venv
       - run: uv build --wheel
-      - run: uv build --wheel --out-dir .build/paired paired-framework
       - name: Install the add-on wheel with the paired framework and core releases
         run: |
           wheels=(dist/*.whl)
           uv pip install --python .venv/bin/python \
-            .build/paired/*.whl "${wheels[0]}[dev,langfuse]"
+            "${wheels[0]}[dev,langfuse]"
       - run: .venv/bin/python scripts/check_base_api.py
       - run: .venv/bin/python -m pytest tests -q
       - run: .venv/bin/python -m mypy src

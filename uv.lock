@@ -1415,7 +1415,7 @@ wheels = [
 [[package]]
 name = "mobilerun"
 version = "1.0.0"
-source = { git = "https://github.com/droidrun/mobilerun.git?rev=4c7d4f3c65601399cba720cc8a0c18b2361f30de#4c7d4f3c65601399cba720cc8a0c18b2361f30de" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
     { name = "anyio" },
@@ -1439,6 +1439,10 @@ dependencies = [
     { name = "tomlkit" },
     { name = "typing-extensions" },
     { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/38/bf/b651f87eff6ddce40db24fb5fb8959d677e0bc2ef28459c43010f9dd47b9/mobilerun-1.0.0.tar.gz", hash = "sha256:f34ade5eb0ed706700ef2628983a70639ced57b05d779780560d2dec1ee21210", size = 17691263, upload-time = "2026-12-11T19:20:20.775Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/75/2b/6d0ef690184ffb0855630f6ec82e513835979f153ca84f91b03b802e8b1d/mobilerun-1.0.0-py3-none-any.whl", hash = "sha256:3a02183574c2acb048baee0b109fb0ebdd519e611c652605ca2ed493d00b83e9", size = 530182, upload-time = "2026-12-11T19:20:18.788Z" },
 ]
 
 [[package]]
@@ -1509,7 +1513,7 @@ requires-dist = [
     { name = "llama-index-llms-openai-like", specifier = ">=0.9.0" },
     { name = "llama-index-llms-openrouter", specifier = ">=0.7.0" },
     { name = "llama-index-workflows", specifier = ">=2.16.0" },
-    { name = "mobilerun", git = "https://github.com/droidrun/mobilerun.git?rev=4c7d4f3c65601399cba720cc8a0c18b2361f30de" },
+    { name = "mobilerun", specifier = ">=1.0.0,<2" },
     { name = "mobilerun-core", specifier = ">=2.0.0,<3" },
     { name = "mobilerun-sdk", specifier = ">=6.4.0,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
